@@ -1,0 +1,2996 @@
+{
+  "schema_version": "1.0",
+  "constants": {
+    "STANDARD_BAR_LENGTH_M": 12.0,
+    "CEMENT_BAG_WEIGHT_KG": 50.0,
+    "CEMENT_BAG_VOL_M3": 0.035,
+    "DRY_VOLUME_FACTOR": 1.54,
+    "M3_TO_CUFT": 35.3147,
+    "CUFT_PER_BRASS": 100.0,
+    "SAND_DENSITY_KG_M3": 1600.0,
+    "STONE_DENSITY_KG_M3": 1500.0,
+    "BINDING_WIRE_KG_PER_MT": 11.0,
+    "UNIT_WEIGHT_FACTOR": 162.2,
+    "STANDARD_DIAMETERS_MM": [
+      6,
+      8,
+      10,
+      12,
+      16,
+      20,
+      25,
+      32
+    ],
+    "BUNDLE_COUNTS_BY_DIA": {
+      "6": 16,
+      "8": 10,
+      "10": 7,
+      "12": 5,
+      "16": 3,
+      "20": 2,
+      "25": 1,
+      "32": 1
+    },
+    "LD_FACTORS": {
+      "M20_Fe415": 47,
+      "M25_Fe415": 40,
+      "M20_Fe500": 57,
+      "M25_Fe500": 49,
+      "M25_Fe550": 54,
+      "M30_Fe500": 45
+    }
+  },
+  "cases": [
+    {
+      "id": "case_01",
+      "name": "Imperial-to-metric conversion & diameter snapping",
+      "category": "units_and_snapping",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "C1_IMPERIAL",
+          "member_type": "column",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "width_m": "9\"",
+          "depth_m": "18\"",
+          "height_m": "10'",
+          "primary_bar_count": 4,
+          "primary_bar_dia_mm": 15,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 7,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [],
+      "unit_test_vectors": {
+        "parse_length_to_meters": [
+          {
+            "input": "9\"",
+            "expected_m": 0.2286
+          },
+          {
+            "input": "18\"",
+            "expected_m": 0.4572
+          },
+          {
+            "input": "10'",
+            "expected_m": 3.048
+          },
+          {
+            "input": "1'-6\"",
+            "expected_m": 0.4572
+          },
+          {
+            "input": "10' 6\"",
+            "expected_m": 3.2004
+          },
+          {
+            "input": "1\u2032 6\u2033",
+            "expected_m": 0.4572
+          },
+          {
+            "input": "NaN",
+            "expected_m": 0.0
+          },
+          {
+            "input": "-5.0",
+            "expected_m": 0.0
+          }
+        ],
+        "snap_diameter_mm": [
+          {
+            "input": 7,
+            "expected_mm": 8
+          },
+          {
+            "input": 15,
+            "expected_mm": 16
+          },
+          {
+            "input": 9,
+            "expected_mm": 10
+          },
+          {
+            "input": 14,
+            "expected_mm": 16
+          },
+          {
+            "input": 0,
+            "expected_mm": 0
+          },
+          {
+            "input": -5,
+            "expected_mm": 0
+          },
+          {
+            "input": "NaN",
+            "expected_mm": 0
+          }
+        ]
+      },
+      "expected": {
+        "net_wet_m3": 0.3186,
+        "gross_wet_m3": 0.3186,
+        "dry_vol_m3": 0.4906,
+        "gross_wet_cuft": 11.25,
+        "gross_wet_brass": 0.1125,
+        "cement_m3": 0.0892,
+        "cement_bags": 2.55,
+        "cement_kg": 127.43,
+        "sand_m3": 0.1338,
+        "sand_kg": 214.08,
+        "sand_cuft": 4.725,
+        "sand_brass": 0.0473,
+        "agg_total_m3": 0.2676,
+        "agg_20mm_m3": 0.0963,
+        "agg_10mm_m3": 0.1713,
+        "agg_kg": 401.39,
+        "agg_20mm_kg": 144.5,
+        "agg_10mm_kg": 256.89,
+        "total_net_steel_kg": 34.51,
+        "total_binding_wire_kg": 0.38,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 26.66,
+            "weight_kg": 10.52,
+            "bars_12m": 3,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 15.2,
+            "weight_kg": 23.99,
+            "bars_12m": 2,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "C1_IMPERIAL",
+            "net_wet_m3": 0.3186,
+            "steel_kg": 34.51,
+            "steel_intensity_kg_m3": 108.32,
+            "warnings": [
+              "SNAPPED_DIA_15_TO_16",
+              "SNAPPED_DIA_7_TO_8"
+            ],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 16,
+                "count": 4,
+                "cut_length_m": 3.8,
+                "laps_per_bar": 0,
+                "total_length_m": 15.2,
+                "weight_kg": 23.99
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 22,
+                "cut_length_m": 1.21,
+                "laps_per_bar": 0,
+                "total_length_m": 26.66,
+                "weight_kg": 10.52
+              }
+            ]
+          }
+        ],
+        "warnings": [
+          "SNAPPED_DIA_15_TO_16",
+          "SNAPPED_DIA_7_TO_8"
+        ]
+      }
+    },
+    {
+      "id": "case_02",
+      "name": "Nominal M20 (1:1.5:3) concrete breakdown & M15 RCC rejection",
+      "category": "mix_and_grades",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "S2_NOMINAL",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 5.0,
+          "ly_m": 4.0,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 10,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "cranks_per_bar": 0,
+          "bends_90_per_bar": 0,
+          "top_extra_sides": 0
+        }
+      ],
+      "raw_stage3_rows": [],
+      "alt_mix_scenarios": [
+        {
+          "name": "M15 in RCC flagged PCC_ONLY_M15_IN_RCC",
+          "mix_config": {
+            "mode": "nominal_m20",
+            "concrete_grade": "M15",
+            "steel_grade": "Fe415",
+            "wastage_percent": 0.0,
+            "cement_kg_per_m3": null,
+            "bags_per_m3": null,
+            "fine_agg_fraction": 0.35,
+            "fine_agg_ratio": 1.5,
+            "coarse_agg_ratio": 3.0,
+            "agg_20mm_ratio": 0.36,
+            "beam_cover_mm": 20.0
+          },
+          "members": [
+            {
+              "id": "C2_M15_REJECT",
+              "member_type": "column",
+              "qty": 1,
+              "concrete_grade": "M15",
+              "steel_grade": "Fe415",
+              "width_m": 0.3,
+              "depth_m": 0.3,
+              "height_m": 3.0,
+              "primary_bar_count": 4,
+              "primary_bar_dia_mm": 12,
+              "secondary_bar_count": 0,
+              "secondary_bar_dia_mm": 0,
+              "include_lap": false,
+              "tie_dia_mm": 8,
+              "tie_conf_spacing_m": 0.1,
+              "tie_unconf_spacing_m": 0.2
+            }
+          ],
+          "expected": {
+            "net_wet_m3": 0.27,
+            "gross_wet_m3": 0.27,
+            "dry_vol_m3": 0.4158,
+            "gross_wet_cuft": 9.535,
+            "gross_wet_brass": 0.0953,
+            "cement_m3": 0.0756,
+            "cement_bags": 2.16,
+            "cement_kg": 108.0,
+            "sand_m3": 0.1134,
+            "sand_kg": 181.44,
+            "sand_cuft": 4.0047,
+            "sand_brass": 0.04,
+            "agg_total_m3": 0.2268,
+            "agg_20mm_m3": 0.0816,
+            "agg_10mm_m3": 0.1452,
+            "agg_kg": 340.2,
+            "agg_20mm_kg": 122.47,
+            "agg_10mm_kg": 217.73,
+            "total_net_steel_kg": 21.27,
+            "total_binding_wire_kg": 0.23,
+            "bar_summary": [
+              {
+                "dia_mm": 8,
+                "total_length_m": 21.84,
+                "weight_kg": 8.62,
+                "bars_12m": 2,
+                "bundles": 1
+              },
+              {
+                "dia_mm": 12,
+                "total_length_m": 14.26,
+                "weight_kg": 12.66,
+                "bars_12m": 2,
+                "bundles": 1
+              }
+            ],
+            "members": [
+              {
+                "id": "C2_M15_REJECT",
+                "net_wet_m3": 0.27,
+                "steel_kg": 21.27,
+                "steel_intensity_kg_m3": 78.79,
+                "warnings": [
+                  "PCC_ONLY_M15_IN_RCC"
+                ],
+                "bbs_lines": [
+                  {
+                    "mark": "primary",
+                    "dia_mm": 12,
+                    "count": 4,
+                    "cut_length_m": 3.56,
+                    "laps_per_bar": 0,
+                    "total_length_m": 14.26,
+                    "weight_kg": 12.66
+                  },
+                  {
+                    "mark": "tie",
+                    "dia_mm": 8,
+                    "count": 21,
+                    "cut_length_m": 1.04,
+                    "laps_per_bar": 0,
+                    "total_length_m": 21.84,
+                    "weight_kg": 8.62
+                  }
+                ]
+              }
+            ],
+            "warnings": [
+              "PCC_ONLY_M15_IN_RCC"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 3.0,
+        "gross_wet_m3": 3.0,
+        "dry_vol_m3": 4.62,
+        "gross_wet_cuft": 105.9441,
+        "gross_wet_brass": 1.0594,
+        "cement_m3": 0.84,
+        "cement_bags": 24.0,
+        "cement_kg": 1200.0,
+        "sand_m3": 1.26,
+        "sand_kg": 2016.0,
+        "sand_cuft": 44.4965,
+        "sand_brass": 0.445,
+        "agg_total_m3": 2.52,
+        "agg_20mm_m3": 0.9072,
+        "agg_10mm_m3": 1.6128,
+        "agg_kg": 3780.0,
+        "agg_20mm_kg": 1360.8,
+        "agg_10mm_kg": 2419.2,
+        "total_net_steel_kg": 124.11,
+        "total_binding_wire_kg": 1.37,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 104.16,
+            "weight_kg": 41.1,
+            "bars_12m": 9,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 10,
+            "total_length_m": 134.64,
+            "weight_kg": 83.01,
+            "bars_12m": 12,
+            "bundles": 2
+          }
+        ],
+        "members": [
+          {
+            "id": "S2_NOMINAL",
+            "net_wet_m3": 3.0,
+            "steel_kg": 124.11,
+            "steel_intensity_kg_m3": 41.37,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 10,
+                "count": 34,
+                "cut_length_m": 3.96,
+                "laps_per_bar": 0,
+                "total_length_m": 134.64,
+                "weight_kg": 83.01
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 21,
+                "cut_length_m": 4.96,
+                "laps_per_bar": 0,
+                "total_length_m": 104.16,
+                "weight_kg": 41.1
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_03",
+      "name": "Sunk slab with perimeter drop walls & 12mm spacer chairs",
+      "category": "slab_sunk",
+      "formula_notes": "chair_cut_len = 2 * max(0.05, t_m - 2*cover_m) + 0.35; chair_count = ceil(Lx * Ly * qty * 1.0)",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "SUNK_1",
+          "member_type": "slab",
+          "subtype": "sunk",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 3.0,
+          "ly_m": 2.0,
+          "thickness_m": 0.125,
+          "drop_depth_m": 0.3,
+          "wall_thick_m": 0.15,
+          "chair_dia_mm": 12,
+          "chair_rate_per_m2": 1.0,
+          "main_bar_dia_mm": 8,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "cranks_per_bar": 0,
+          "bends_90_per_bar": 0,
+          "top_extra_sides": 0
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 1.2,
+        "gross_wet_m3": 1.2,
+        "dry_vol_m3": 1.848,
+        "gross_wet_cuft": 42.3776,
+        "gross_wet_brass": 0.4238,
+        "cement_m3": 0.336,
+        "cement_bags": 9.6,
+        "cement_kg": 480.0,
+        "sand_m3": 0.504,
+        "sand_kg": 806.4,
+        "sand_cuft": 17.7986,
+        "sand_brass": 0.178,
+        "agg_total_m3": 1.008,
+        "agg_20mm_m3": 0.3629,
+        "agg_10mm_m3": 0.6451,
+        "agg_kg": 1512.0,
+        "agg_20mm_kg": 544.32,
+        "agg_10mm_kg": 967.68,
+        "total_net_steel_kg": 31.86,
+        "total_binding_wire_kg": 0.35,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 73.72,
+            "weight_kg": 29.09,
+            "bars_12m": 7,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 3.12,
+            "weight_kg": 2.77,
+            "bars_12m": 1,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "SUNK_1",
+            "net_wet_m3": 1.2,
+            "steel_kg": 31.86,
+            "steel_intensity_kg_m3": 26.55,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 8,
+                "count": 21,
+                "cut_length_m": 1.96,
+                "laps_per_bar": 0,
+                "total_length_m": 41.16,
+                "weight_kg": 16.24
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 11,
+                "cut_length_m": 2.96,
+                "laps_per_bar": 0,
+                "total_length_m": 32.56,
+                "weight_kg": 12.85
+              },
+              {
+                "mark": "spacer_chair",
+                "dia_mm": 12,
+                "count": 6,
+                "cut_length_m": 0.52,
+                "laps_per_bar": 0,
+                "total_length_m": 3.12,
+                "weight_kg": 2.77
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_04",
+      "name": "Cantilever slab (spanX=4.0m > spanY=1.5m) & M25/Fe500 49d Ld",
+      "category": "slab_cantilever",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "CANT_1",
+          "member_type": "slab",
+          "subtype": "cantilever",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "lx_m": 4.0,
+          "ly_m": 1.5,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 12,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 0.9,
+        "gross_wet_m3": 0.9,
+        "dry_vol_m3": 1.386,
+        "gross_wet_cuft": 31.7832,
+        "gross_wet_brass": 0.3178,
+        "cement_m3": 0.252,
+        "cement_bags": 7.2,
+        "cement_kg": 360.0,
+        "sand_m3": 0.378,
+        "sand_kg": 604.8,
+        "sand_cuft": 13.349,
+        "sand_brass": 0.1335,
+        "agg_total_m3": 0.756,
+        "agg_20mm_m3": 0.2722,
+        "agg_10mm_m3": 0.4838,
+        "agg_kg": 1134.0,
+        "agg_20mm_kg": 408.24,
+        "agg_10mm_kg": 725.76,
+        "total_net_steel_kg": 56.71,
+        "total_binding_wire_kg": 0.62,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 30.66,
+            "weight_kg": 12.1,
+            "bars_12m": 3,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 50.25,
+            "weight_kg": 44.61,
+            "bars_12m": 5,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "CANT_1",
+            "net_wet_m3": 0.9,
+            "steel_kg": 56.71,
+            "steel_intensity_kg_m3": 63.01,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 12,
+                "count": 11,
+                "cut_length_m": 4.57,
+                "laps_per_bar": 0,
+                "total_length_m": 50.25,
+                "weight_kg": 44.61
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 21,
+                "cut_length_m": 1.46,
+                "laps_per_bar": 0,
+                "total_length_m": 30.66,
+                "weight_kg": 12.1
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_05",
+      "name": "Two-Way & One-Way slabs with 45-deg crank, 90-deg (2d) bend deductions & top extra L/4",
+      "category": "slab_two_way_one_way",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "TWOWAY_1",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 4.0,
+          "ly_m": 5.0,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 10,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 10,
+          "dist_spacing_m": 0.15,
+          "cranks_per_bar": 2,
+          "bends_90_per_bar": 2,
+          "top_extra_sides": 2,
+          "top_extra_dia_mm": 10,
+          "top_extra_spacing_m": 0.15
+        },
+        {
+          "id": "ONEWAY_1",
+          "member_type": "slab",
+          "subtype": "one_way",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 2.5,
+          "ly_m": 6.0,
+          "thickness_m": 0.125,
+          "main_bar_dia_mm": 10,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "cranks_per_bar": 1,
+          "bends_90_per_bar": 2,
+          "top_extra_sides": 2,
+          "top_extra_dia_mm": 10,
+          "top_extra_spacing_m": 0.15
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 4.875,
+        "gross_wet_m3": 4.875,
+        "dry_vol_m3": 7.5075,
+        "gross_wet_cuft": 172.1592,
+        "gross_wet_brass": 1.7216,
+        "cement_m3": 1.365,
+        "cement_bags": 39.0,
+        "cement_kg": 1950.0,
+        "sand_m3": 2.0475,
+        "sand_kg": 3276.0,
+        "sand_cuft": 72.3068,
+        "sand_brass": 0.7231,
+        "agg_total_m3": 4.095,
+        "agg_20mm_m3": 1.4742,
+        "agg_10mm_m3": 2.6208,
+        "agg_kg": 6142.5,
+        "agg_20mm_kg": 2211.3,
+        "agg_10mm_kg": 3931.2,
+        "total_net_steel_kg": 387.47,
+        "total_binding_wire_kg": 4.26,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 77.48,
+            "weight_kg": 30.57,
+            "bars_12m": 7,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 10,
+            "total_length_m": 578.9,
+            "weight_kg": 356.9,
+            "bars_12m": 49,
+            "bundles": 7
+          }
+        ],
+        "members": [
+          {
+            "id": "TWOWAY_1",
+            "net_wet_m3": 3.0,
+            "steel_kg": 259.04,
+            "steel_intensity_kg_m3": 86.35,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 10,
+                "count": 34,
+                "cut_length_m": 4.22,
+                "laps_per_bar": 0,
+                "total_length_m": 143.62,
+                "weight_kg": 88.54
+              },
+              {
+                "mark": "top_extra_main",
+                "dia_mm": 10,
+                "count": 68,
+                "cut_length_m": 1.0,
+                "laps_per_bar": 0,
+                "total_length_m": 68.0,
+                "weight_kg": 41.92
+              },
+              {
+                "mark": "top_extra_dist",
+                "dia_mm": 10,
+                "count": 54,
+                "cut_length_m": 1.25,
+                "laps_per_bar": 0,
+                "total_length_m": 67.5,
+                "weight_kg": 41.62
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 10,
+                "count": 27,
+                "cut_length_m": 5.22,
+                "laps_per_bar": 0,
+                "total_length_m": 141.05,
+                "weight_kg": 86.96
+              }
+            ]
+          },
+          {
+            "id": "ONEWAY_1",
+            "net_wet_m3": 1.875,
+            "steel_kg": 128.43,
+            "steel_intensity_kg_m3": 68.5,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 10,
+                "count": 41,
+                "cut_length_m": 2.62,
+                "laps_per_bar": 0,
+                "total_length_m": 107.48,
+                "weight_kg": 66.26
+              },
+              {
+                "mark": "top_extra_main",
+                "dia_mm": 10,
+                "count": 82,
+                "cut_length_m": 0.63,
+                "laps_per_bar": 0,
+                "total_length_m": 51.25,
+                "weight_kg": 31.6
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 13,
+                "cut_length_m": 5.96,
+                "laps_per_bar": 0,
+                "total_length_m": 77.48,
+                "weight_kg": 30.57
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_06",
+      "name": "Beam IS-1200 rib deduction, zero-net-rib, M25/Fe500 49d & 2L/4L stirrups",
+      "category": "beam",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "B1_4L",
+          "member_type": "beam",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.23,
+          "depth_m": 0.45,
+          "length_m": 4.5,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 2,
+          "top_bar_dia_mm": 16,
+          "bottom_bar_count": 3,
+          "bottom_bar_dia_mm": 16,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 4,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        },
+        {
+          "id": "B2_ZERO_RIB_2L",
+          "member_type": "beam",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.23,
+          "depth_m": 0.15,
+          "length_m": 3.0,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 2,
+          "top_bar_dia_mm": 12,
+          "bottom_bar_count": 2,
+          "bottom_bar_dia_mm": 12,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 2,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 0.3105,
+        "gross_wet_m3": 0.3105,
+        "dry_vol_m3": 0.4782,
+        "gross_wet_cuft": 10.9652,
+        "gross_wet_brass": 0.1097,
+        "cement_m3": 0.0869,
+        "cement_bags": 2.48,
+        "cement_kg": 124.2,
+        "sand_m3": 0.1304,
+        "sand_kg": 208.66,
+        "sand_cuft": 4.6054,
+        "sand_brass": 0.0461,
+        "agg_total_m3": 0.2608,
+        "agg_20mm_m3": 0.0939,
+        "agg_10mm_m3": 0.1669,
+        "agg_kg": 391.23,
+        "agg_20mm_kg": 140.84,
+        "agg_10mm_kg": 250.39,
+        "total_net_steel_kg": 96.96,
+        "total_binding_wire_kg": 1.07,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 88.5,
+            "weight_kg": 34.92,
+            "bars_12m": 8,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 16.51,
+            "weight_kg": 14.66,
+            "bars_12m": 2,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 30.02,
+            "weight_kg": 47.38,
+            "bars_12m": 3,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "B1_4L",
+            "net_wet_m3": 0.3105,
+            "steel_kg": 76.0,
+            "steel_intensity_kg_m3": 244.78,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 16,
+                "count": 2,
+                "cut_length_m": 6.0,
+                "laps_per_bar": 0,
+                "total_length_m": 12.01,
+                "weight_kg": 18.95
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 16,
+                "count": 3,
+                "cut_length_m": 6.0,
+                "laps_per_bar": 0,
+                "total_length_m": 18.01,
+                "weight_kg": 28.43
+              },
+              {
+                "mark": "stirrup_4L",
+                "dia_mm": 8,
+                "count": 31,
+                "cut_length_m": 2.34,
+                "laps_per_bar": 0,
+                "total_length_m": 72.54,
+                "weight_kg": 28.62
+              }
+            ]
+          },
+          {
+            "id": "B2_ZERO_RIB_2L",
+            "net_wet_m3": 0.0,
+            "steel_kg": 20.96,
+            "steel_intensity_kg_m3": 0.0,
+            "warnings": [
+              "ZERO_NET_RIB_DEPTH"
+            ],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 12,
+                "count": 2,
+                "cut_length_m": 4.13,
+                "laps_per_bar": 0,
+                "total_length_m": 8.26,
+                "weight_kg": 7.33
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 12,
+                "count": 2,
+                "cut_length_m": 4.13,
+                "laps_per_bar": 0,
+                "total_length_m": 8.26,
+                "weight_kg": 7.33
+              },
+              {
+                "mark": "stirrup_2L",
+                "dia_mm": 8,
+                "count": 21,
+                "cut_length_m": 0.76,
+                "laps_per_bar": 0,
+                "total_length_m": 15.96,
+                "weight_kg": 6.3
+              }
+            ]
+          }
+        ],
+        "warnings": [
+          "ZERO_NET_RIB_DEPTH"
+        ]
+      }
+    },
+    {
+      "id": "case_07",
+      "name": "Column IS-13920 lo confinement split (no double-count), secondary=0 & short column",
+      "category": "column",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "COL_STD",
+          "member_type": "column",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.3,
+          "depth_m": 0.45,
+          "height_m": 3.2,
+          "primary_bar_count": 6,
+          "primary_bar_dia_mm": 16,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 8,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        },
+        {
+          "id": "COL_SHORT",
+          "member_type": "column",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.3,
+          "depth_m": 0.45,
+          "height_m": 0.8,
+          "primary_bar_count": 4,
+          "primary_bar_dia_mm": 16,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 8,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 0.54,
+        "gross_wet_m3": 0.54,
+        "dry_vol_m3": 0.8316,
+        "gross_wet_cuft": 19.0699,
+        "gross_wet_brass": 0.1907,
+        "cement_m3": 0.1512,
+        "cement_bags": 4.32,
+        "cement_kg": 216.0,
+        "sand_m3": 0.2268,
+        "sand_kg": 362.88,
+        "sand_cuft": 8.0094,
+        "sand_brass": 0.0801,
+        "agg_total_m3": 0.4536,
+        "agg_20mm_m3": 0.1633,
+        "agg_10mm_m3": 0.2903,
+        "agg_kg": 680.4,
+        "agg_20mm_kg": 244.94,
+        "agg_10mm_kg": 435.46,
+        "total_net_steel_kg": 64.12,
+        "total_binding_wire_kg": 0.71,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 41.54,
+            "weight_kg": 16.39,
+            "bars_12m": 4,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 30.24,
+            "weight_kg": 47.73,
+            "bars_12m": 3,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "COL_STD",
+            "net_wet_m3": 0.432,
+            "steel_kg": 49.36,
+            "steel_intensity_kg_m3": 114.26,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 16,
+                "count": 6,
+                "cut_length_m": 3.98,
+                "laps_per_bar": 0,
+                "total_length_m": 23.9,
+                "weight_kg": 37.73
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 22,
+                "cut_length_m": 1.34,
+                "laps_per_bar": 0,
+                "total_length_m": 29.48,
+                "weight_kg": 11.63
+              }
+            ]
+          },
+          {
+            "id": "COL_SHORT",
+            "net_wet_m3": 0.108,
+            "steel_kg": 14.76,
+            "steel_intensity_kg_m3": 136.65,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 16,
+                "count": 4,
+                "cut_length_m": 1.58,
+                "laps_per_bar": 0,
+                "total_length_m": 6.34,
+                "weight_kg": 10.0
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 9,
+                "cut_length_m": 1.34,
+                "laps_per_bar": 0,
+                "total_length_m": 12.06,
+                "weight_kg": 4.76
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_08",
+      "name": "Design Mix (M35, 400 kg/m3) & Custom Mix (8.5 bags/m3) with 36:64 agg split",
+      "category": "mix_custom_design",
+      "mix_config": {
+        "mode": "design",
+        "concrete_grade": "M35",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": 400.0,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "SLAB_M35_CONC",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M35",
+          "steel_grade": "Fe500",
+          "lx_m": 2.0,
+          "ly_m": 2.0,
+          "thickness_m": 0.5,
+          "main_bar_dia_mm": 0,
+          "main_spacing_m": 0,
+          "dist_bar_dia_mm": 0,
+          "dist_spacing_m": 0
+        }
+      ],
+      "raw_stage3_rows": [],
+      "alt_mix_scenarios": [
+        {
+          "name": "Custom Mix 8.5 bags/m3 (1.5:3.0 remaining split, 36:64 20mm/10mm)",
+          "mix_config": {
+            "mode": "custom",
+            "concrete_grade": "M25",
+            "steel_grade": "Fe500",
+            "wastage_percent": 0.0,
+            "cement_kg_per_m3": null,
+            "bags_per_m3": 8.5,
+            "fine_agg_fraction": 0.35,
+            "fine_agg_ratio": 1.5,
+            "coarse_agg_ratio": 3.0,
+            "agg_20mm_ratio": 0.36,
+            "beam_cover_mm": 20.0
+          },
+          "members": [
+            {
+              "id": "SLAB_M35_CONC",
+              "member_type": "slab",
+              "subtype": "two_way",
+              "qty": 1,
+              "concrete_grade": "M35",
+              "steel_grade": "Fe500",
+              "lx_m": 2.0,
+              "ly_m": 2.0,
+              "thickness_m": 0.5,
+              "main_bar_dia_mm": 0,
+              "main_spacing_m": 0,
+              "dist_bar_dia_mm": 0,
+              "dist_spacing_m": 0
+            }
+          ],
+          "expected": {
+            "net_wet_m3": 2.0,
+            "gross_wet_m3": 2.0,
+            "dry_vol_m3": 3.08,
+            "gross_wet_cuft": 70.6294,
+            "gross_wet_brass": 0.7063,
+            "cement_m3": 0.595,
+            "cement_bags": 17.0,
+            "cement_kg": 850.0,
+            "sand_m3": 0.8283,
+            "sand_kg": 1325.33,
+            "sand_cuft": 29.2523,
+            "sand_brass": 0.2925,
+            "agg_total_m3": 1.6567,
+            "agg_20mm_m3": 0.5964,
+            "agg_10mm_m3": 1.0603,
+            "agg_kg": 2485.0,
+            "agg_20mm_kg": 894.6,
+            "agg_10mm_kg": 1590.4,
+            "total_net_steel_kg": 0.0,
+            "total_binding_wire_kg": 0.0,
+            "bar_summary": [],
+            "members": [
+              {
+                "id": "SLAB_M35_CONC",
+                "net_wet_m3": 2.0,
+                "steel_kg": 0.0,
+                "steel_intensity_kg_m3": 0.0,
+                "warnings": [],
+                "bbs_lines": []
+              }
+            ],
+            "warnings": []
+          }
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 2.0,
+        "gross_wet_m3": 2.0,
+        "dry_vol_m3": 3.08,
+        "gross_wet_cuft": 70.6294,
+        "gross_wet_brass": 0.7063,
+        "cement_m3": 0.56,
+        "cement_bags": 16.0,
+        "cement_kg": 800.0,
+        "sand_m3": 0.882,
+        "sand_kg": 1411.2,
+        "sand_cuft": 31.1476,
+        "sand_brass": 0.3115,
+        "agg_total_m3": 1.638,
+        "agg_20mm_m3": 0.5897,
+        "agg_10mm_m3": 1.0483,
+        "agg_kg": 2457.0,
+        "agg_20mm_kg": 884.52,
+        "agg_10mm_kg": 1572.48,
+        "total_net_steel_kg": 0.0,
+        "total_binding_wire_kg": 0.0,
+        "bar_summary": [],
+        "members": [
+          {
+            "id": "SLAB_M35_CONC",
+            "net_wet_m3": 2.0,
+            "steel_kg": 0.0,
+            "steel_intensity_kg_m3": 0.0,
+            "warnings": [],
+            "bbs_lines": []
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_09",
+      "name": "Over-12m lap allowance, 12m bar rounding, commercial bundles & 18G binding wire",
+      "category": "commercial_rollup",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "B_LONG_14M",
+          "member_type": "beam",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.3,
+          "depth_m": 0.6,
+          "length_m": 14.0,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 4,
+          "top_bar_dia_mm": 16,
+          "bottom_bar_count": 4,
+          "bottom_bar_dia_mm": 12,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 2,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        }
+      ],
+      "raw_stage3_rows": [],
+      "expected": {
+        "net_wet_m3": 1.89,
+        "gross_wet_m3": 1.89,
+        "dry_vol_m3": 2.9106,
+        "gross_wet_cuft": 66.7448,
+        "gross_wet_brass": 0.6674,
+        "cement_m3": 0.5292,
+        "cement_bags": 15.12,
+        "cement_kg": 756.0,
+        "sand_m3": 0.7938,
+        "sand_kg": 1270.08,
+        "sand_cuft": 28.0328,
+        "sand_brass": 0.2803,
+        "agg_total_m3": 1.5876,
+        "agg_20mm_m3": 0.5715,
+        "agg_10mm_m3": 1.0161,
+        "agg_kg": 2381.4,
+        "agg_20mm_kg": 857.3,
+        "agg_10mm_kg": 1524.1,
+        "total_net_steel_kg": 225.4,
+        "total_binding_wire_kg": 2.48,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 169.2,
+            "weight_kg": 66.76,
+            "bars_12m": 15,
+            "bundles": 2
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 62.86,
+            "weight_kg": 55.81,
+            "bars_12m": 6,
+            "bundles": 2
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 65.15,
+            "weight_kg": 102.83,
+            "bars_12m": 6,
+            "bundles": 2
+          }
+        ],
+        "members": [
+          {
+            "id": "B_LONG_14M",
+            "net_wet_m3": 1.89,
+            "steel_kg": 225.4,
+            "steel_intensity_kg_m3": 119.26,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 16,
+                "count": 4,
+                "cut_length_m": 15.5,
+                "laps_per_bar": 1,
+                "total_length_m": 65.15,
+                "weight_kg": 102.83
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 12,
+                "count": 4,
+                "cut_length_m": 15.13,
+                "laps_per_bar": 1,
+                "total_length_m": 62.86,
+                "weight_kg": 55.81
+              },
+              {
+                "mark": "stirrup_2L",
+                "dia_mm": 8,
+                "count": 94,
+                "cut_length_m": 1.8,
+                "laps_per_bar": 0,
+                "total_length_m": 169.2,
+                "weight_kg": 66.76
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_10",
+      "name": "Zero/negative/NaN guards & cement_m3 >= dry_vol_m3 aggregate clamping",
+      "category": "edge_cases",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "EDGE_ZERO_SLAB",
+          "member_type": "slab",
+          "subtype": "one_way",
+          "qty": 0,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 0.0,
+          "ly_m": -2.0,
+          "thickness_m": "NaN",
+          "main_bar_dia_mm": -8,
+          "main_spacing_m": 0.0,
+          "dist_bar_dia_mm": "NaN",
+          "dist_spacing_m": -0.2
+        },
+        {
+          "id": "EDGE_BAD_SPACING_SLAB",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 2.0,
+          "ly_m": 2.0,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 10,
+          "main_spacing_m": 0.0,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": -0.15
+        }
+      ],
+      "raw_stage3_rows": [],
+      "alt_mix_scenarios": [
+        {
+          "name": "High cement dosage clamps sand and coarse aggregate to 0.0",
+          "mix_config": {
+            "mode": "design",
+            "concrete_grade": "M50",
+            "steel_grade": "Fe500",
+            "wastage_percent": 0.0,
+            "cement_kg_per_m3": 2500.0,
+            "bags_per_m3": null,
+            "fine_agg_fraction": 0.35,
+            "fine_agg_ratio": 1.5,
+            "coarse_agg_ratio": 3.0,
+            "agg_20mm_ratio": 0.36,
+            "beam_cover_mm": 20.0
+          },
+          "members": [
+            {
+              "id": "EDGE_1M3",
+              "member_type": "slab",
+              "subtype": "two_way",
+              "qty": 1,
+              "concrete_grade": "M50",
+              "steel_grade": "Fe500",
+              "lx_m": 1.0,
+              "ly_m": 1.0,
+              "thickness_m": 1.0,
+              "main_bar_dia_mm": 0,
+              "main_spacing_m": 0,
+              "dist_bar_dia_mm": 0,
+              "dist_spacing_m": 0
+            }
+          ],
+          "expected": {
+            "net_wet_m3": 1.0,
+            "gross_wet_m3": 1.0,
+            "dry_vol_m3": 1.54,
+            "gross_wet_cuft": 35.3147,
+            "gross_wet_brass": 0.3531,
+            "cement_m3": 1.75,
+            "cement_bags": 50.0,
+            "cement_kg": 2500.0,
+            "sand_m3": 0.0,
+            "sand_kg": 0.0,
+            "sand_cuft": 0.0,
+            "sand_brass": 0.0,
+            "agg_total_m3": 0.0,
+            "agg_20mm_m3": 0.0,
+            "agg_10mm_m3": 0.0,
+            "agg_kg": 0.0,
+            "agg_20mm_kg": 0.0,
+            "agg_10mm_kg": 0.0,
+            "total_net_steel_kg": 0.0,
+            "total_binding_wire_kg": 0.0,
+            "bar_summary": [],
+            "members": [
+              {
+                "id": "EDGE_1M3",
+                "net_wet_m3": 1.0,
+                "steel_kg": 0.0,
+                "steel_intensity_kg_m3": 0.0,
+                "warnings": [],
+                "bbs_lines": []
+              }
+            ],
+            "warnings": []
+          }
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 0.6,
+        "gross_wet_m3": 0.6,
+        "dry_vol_m3": 0.924,
+        "gross_wet_cuft": 21.1888,
+        "gross_wet_brass": 0.2119,
+        "cement_m3": 0.168,
+        "cement_bags": 4.8,
+        "cement_kg": 240.0,
+        "sand_m3": 0.252,
+        "sand_kg": 403.2,
+        "sand_cuft": 8.8993,
+        "sand_brass": 0.089,
+        "agg_total_m3": 0.504,
+        "agg_20mm_m3": 0.1814,
+        "agg_10mm_m3": 0.3226,
+        "agg_kg": 756.0,
+        "agg_20mm_kg": 272.16,
+        "agg_10mm_kg": 483.84,
+        "total_net_steel_kg": 0.0,
+        "total_binding_wire_kg": 0.0,
+        "bar_summary": [],
+        "members": [
+          {
+            "id": "EDGE_ZERO_SLAB",
+            "net_wet_m3": 0.0,
+            "steel_kg": 0.0,
+            "steel_intensity_kg_m3": 0.0,
+            "warnings": [
+              "NON_POSITIVE_QTY",
+              "INVALID_DIMENSION"
+            ],
+            "bbs_lines": []
+          },
+          {
+            "id": "EDGE_BAD_SPACING_SLAB",
+            "net_wet_m3": 0.6,
+            "steel_kg": 0.0,
+            "steel_intensity_kg_m3": 0.0,
+            "warnings": [
+              "INVALID_SPACING_OR_DIA"
+            ],
+            "bbs_lines": []
+          }
+        ],
+        "warnings": [
+          "NON_POSITIVE_QTY",
+          "INVALID_DIMENSION",
+          "INVALID_SPACING_OR_DIA"
+        ]
+      }
+    },
+    {
+      "id": "case_11",
+      "name": "ROUND_HALF_UP midpoint tie-breakers (0.00015, 1.005, 2.675)",
+      "category": "rounding_midpoints",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "COL_MIDPOINT",
+          "member_type": "column",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "width_m": 0.25,
+          "depth_m": 0.25,
+          "height_m": 1.004,
+          "primary_bar_count": 4,
+          "primary_bar_dia_mm": 12,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 8,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [],
+      "unit_test_vectors": {
+        "round_half_up": [
+          {
+            "value": 0.00015,
+            "decimals": 4,
+            "expected": 0.0002
+          },
+          {
+            "value": 0.00025,
+            "decimals": 4,
+            "expected": 0.0003
+          },
+          {
+            "value": 1.005,
+            "decimals": 2,
+            "expected": 1.01
+          },
+          {
+            "value": 2.675,
+            "decimals": 2,
+            "expected": 2.68
+          },
+          {
+            "value": 2.685,
+            "decimals": 2,
+            "expected": 2.69
+          }
+        ]
+      },
+      "expected": {
+        "net_wet_m3": 0.0628,
+        "gross_wet_m3": 0.0628,
+        "dry_vol_m3": 0.0966,
+        "gross_wet_cuft": 2.216,
+        "gross_wet_brass": 0.0222,
+        "cement_m3": 0.0176,
+        "cement_bags": 0.5,
+        "cement_kg": 25.1,
+        "sand_m3": 0.0264,
+        "sand_kg": 42.17,
+        "sand_cuft": 0.9307,
+        "sand_brass": 0.0093,
+        "agg_total_m3": 0.0527,
+        "agg_20mm_m3": 0.019,
+        "agg_10mm_m3": 0.0337,
+        "agg_kg": 79.06,
+        "agg_20mm_kg": 28.46,
+        "agg_10mm_kg": 50.6,
+        "total_net_steel_kg": 8.88,
+        "total_binding_wire_kg": 0.1,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 8.4,
+            "weight_kg": 3.31,
+            "bars_12m": 1,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 6.27,
+            "weight_kg": 5.57,
+            "bars_12m": 1,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "COL_MIDPOINT",
+            "net_wet_m3": 0.0628,
+            "steel_kg": 8.88,
+            "steel_intensity_kg_m3": 141.56,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 12,
+                "count": 4,
+                "cut_length_m": 1.57,
+                "laps_per_bar": 0,
+                "total_length_m": 6.27,
+                "weight_kg": 5.57
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 10,
+                "cut_length_m": 0.84,
+                "laps_per_bar": 0,
+                "total_length_m": 8.4,
+                "weight_kg": 3.31
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "case_12",
+      "name": "9\" x 18\" x 10' column baseline (0.3186 m3) & Unicode raw parser bounds check",
+      "category": "verifier_imperial_column",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "C1_BASE",
+          "member_type": "column",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.2286,
+          "depth_m": 0.4572,
+          "height_m": 3.048,
+          "primary_bar_count": 6,
+          "primary_bar_dia_mm": 16,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 8,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R12_C1",
+          "element_type": "COLUMN",
+          "mark": "C1_BASE",
+          "width": "9\u2033",
+          "depth_or_thick": "18\u2033",
+          "span_or_length": "10\u2032",
+          "breadth": "",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "6-16mm",
+          "dist_or_sec_rebar_spec": "",
+          "stirrup_or_tie_spec": "8mm @ 100/200mm",
+          "source_unit": "ft_in",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 0.3186,
+        "gross_wet_m3": 0.3186,
+        "dry_vol_m3": 0.4906,
+        "gross_wet_cuft": 11.25,
+        "gross_wet_brass": 0.1125,
+        "cement_m3": 0.0892,
+        "cement_bags": 2.55,
+        "cement_kg": 127.43,
+        "sand_m3": 0.1338,
+        "sand_kg": 214.08,
+        "sand_cuft": 4.725,
+        "sand_brass": 0.0473,
+        "agg_total_m3": 0.2676,
+        "agg_20mm_m3": 0.0963,
+        "agg_10mm_m3": 0.1713,
+        "agg_kg": 401.39,
+        "agg_20mm_kg": 144.5,
+        "agg_10mm_kg": 256.89,
+        "total_net_steel_kg": 46.81,
+        "total_binding_wire_kg": 0.51,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 26.66,
+            "weight_kg": 10.52,
+            "bars_12m": 3,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 22.99,
+            "weight_kg": 36.29,
+            "bars_12m": 2,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "C1_BASE",
+            "net_wet_m3": 0.3186,
+            "steel_kg": 46.81,
+            "steel_intensity_kg_m3": 146.93,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 16,
+                "count": 6,
+                "cut_length_m": 3.83,
+                "laps_per_bar": 0,
+                "total_length_m": 22.99,
+                "weight_kg": 36.29
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 22,
+                "cut_length_m": 1.21,
+                "laps_per_bar": 0,
+                "total_length_m": 26.66,
+                "weight_kg": 10.52
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "baseline_volumes_m3": {
+            "C1_BASE": 0.3186
+          },
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_13",
+      "name": "Beam 0.85/fy minimum steel (Fe415 0.205% vs Fe500 0.170%) & 4.0% b*D cap",
+      "category": "verifier_beam_steel_bounds",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "B13_FE415",
+          "member_type": "beam",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe415",
+          "width_m": 0.23,
+          "depth_m": 0.4,
+          "length_m": 4.0,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 2,
+          "top_bar_dia_mm": 12,
+          "bottom_bar_count": 3,
+          "bottom_bar_dia_mm": 12,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 2,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        },
+        {
+          "id": "B13_FE500",
+          "member_type": "beam",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.23,
+          "depth_m": 0.4,
+          "length_m": 4.0,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 2,
+          "top_bar_dia_mm": 10,
+          "bottom_bar_count": 2,
+          "bottom_bar_dia_mm": 10,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 2,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R13_B1",
+          "element_type": "BEAM",
+          "mark": "B13_FE415",
+          "width": "230mm",
+          "depth_or_thick": "400mm",
+          "span_or_length": "4.0m",
+          "breadth": "150mm",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe415",
+          "main_rebar_spec": "2-12mm top, 3-12mm bot",
+          "dist_or_sec_rebar_spec": "",
+          "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+          "source_unit": "mm",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        },
+        {
+          "row_id": "R13_B2",
+          "element_type": "BEAM",
+          "mark": "B13_FE500",
+          "width": "230mm",
+          "depth_or_thick": "400mm",
+          "span_or_length": "4.0m",
+          "breadth": "150mm",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "2-10mm top, 2-10mm bot",
+          "dist_or_sec_rebar_spec": "",
+          "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+          "source_unit": "mm",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 0.46,
+        "gross_wet_m3": 0.46,
+        "dry_vol_m3": 0.7084,
+        "gross_wet_cuft": 16.2448,
+        "gross_wet_brass": 0.1624,
+        "cement_m3": 0.1288,
+        "cement_bags": 3.68,
+        "cement_kg": 184.0,
+        "sand_m3": 0.1932,
+        "sand_kg": 309.12,
+        "sand_cuft": 6.8228,
+        "sand_brass": 0.0682,
+        "agg_total_m3": 0.3864,
+        "agg_20mm_m3": 0.1391,
+        "agg_10mm_m3": 0.2473,
+        "agg_kg": 579.6,
+        "agg_20mm_kg": 208.66,
+        "agg_10mm_kg": 370.94,
+        "total_net_steel_kg": 60.83,
+        "total_binding_wire_kg": 0.67,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 68.04,
+            "weight_kg": 26.85,
+            "bars_12m": 6,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 10,
+            "total_length_m": 19.76,
+            "weight_kg": 12.18,
+            "bars_12m": 2,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 24.56,
+            "weight_kg": 21.8,
+            "bars_12m": 3,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "B13_FE415",
+            "net_wet_m3": 0.23,
+            "steel_kg": 35.23,
+            "steel_intensity_kg_m3": 153.16,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 12,
+                "count": 2,
+                "cut_length_m": 4.91,
+                "laps_per_bar": 0,
+                "total_length_m": 9.82,
+                "weight_kg": 8.72
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 12,
+                "count": 3,
+                "cut_length_m": 4.91,
+                "laps_per_bar": 0,
+                "total_length_m": 14.74,
+                "weight_kg": 13.08
+              },
+              {
+                "mark": "stirrup_2L",
+                "dia_mm": 8,
+                "count": 27,
+                "cut_length_m": 1.26,
+                "laps_per_bar": 0,
+                "total_length_m": 34.02,
+                "weight_kg": 13.42
+              }
+            ]
+          },
+          {
+            "id": "B13_FE500",
+            "net_wet_m3": 0.23,
+            "steel_kg": 25.61,
+            "steel_intensity_kg_m3": 111.33,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 10,
+                "count": 2,
+                "cut_length_m": 4.94,
+                "laps_per_bar": 0,
+                "total_length_m": 9.88,
+                "weight_kg": 6.09
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 10,
+                "count": 2,
+                "cut_length_m": 4.94,
+                "laps_per_bar": 0,
+                "total_length_m": 9.88,
+                "weight_kg": 6.09
+              },
+              {
+                "mark": "stirrup_2L",
+                "dia_mm": 8,
+                "count": 27,
+                "cut_length_m": 1.26,
+                "laps_per_bar": 0,
+                "total_length_m": 34.02,
+                "weight_kg": 13.42
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "min_steel_pct": {
+            "Fe415": 0.2048,
+            "Fe500": 0.17
+          },
+          "max_steel_pct": 4.0,
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_14",
+      "name": "Residential slab (4.0m x 3.0m x 0.150m, 8mm @ 200mm) intensity bounds [20, 180] kg/m3",
+      "category": "verifier_slab_intensity",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M20",
+        "steel_grade": "Fe415",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "S14_RES",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "lx_m": 4.0,
+          "ly_m": 3.0,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 8,
+          "main_spacing_m": 0.2,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "cranks_per_bar": 0,
+          "bends_90_per_bar": 0,
+          "top_extra_sides": 0
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R14_S1",
+          "element_type": "SLAB",
+          "mark": "S14_RES",
+          "width": "",
+          "depth_or_thick": "150mm",
+          "span_or_length": "4.0m",
+          "breadth": "3.0m",
+          "plan_count": "1",
+          "concrete_grade": "M20",
+          "steel_grade": "Fe415",
+          "main_rebar_spec": "8mm @ 200mm",
+          "dist_or_sec_rebar_spec": "8mm @ 200mm",
+          "stirrup_or_tie_spec": "",
+          "source_unit": "m",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 1.8,
+        "gross_wet_m3": 1.8,
+        "dry_vol_m3": 2.772,
+        "gross_wet_cuft": 63.5665,
+        "gross_wet_brass": 0.6357,
+        "cement_m3": 0.504,
+        "cement_bags": 14.4,
+        "cement_kg": 720.0,
+        "sand_m3": 0.756,
+        "sand_kg": 1209.6,
+        "sand_cuft": 26.6979,
+        "sand_brass": 0.267,
+        "agg_total_m3": 1.512,
+        "agg_20mm_m3": 0.5443,
+        "agg_10mm_m3": 0.9677,
+        "agg_kg": 2268.0,
+        "agg_20mm_kg": 816.48,
+        "agg_10mm_kg": 1451.52,
+        "total_net_steel_kg": 49.53,
+        "total_binding_wire_kg": 0.54,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 125.52,
+            "weight_kg": 49.53,
+            "bars_12m": 11,
+            "bundles": 2
+          }
+        ],
+        "members": [
+          {
+            "id": "S14_RES",
+            "net_wet_m3": 1.8,
+            "steel_kg": 49.53,
+            "steel_intensity_kg_m3": 27.52,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 8,
+                "count": 21,
+                "cut_length_m": 2.96,
+                "laps_per_bar": 0,
+                "total_length_m": 62.16,
+                "weight_kg": 24.53
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 16,
+                "cut_length_m": 3.96,
+                "laps_per_bar": 0,
+                "total_length_m": 63.36,
+                "weight_kg": 25.0
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "intensity_bounds_kg_m3": [
+            20.0,
+            180.0
+          ],
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_15",
+      "name": "Multi-member project mass & volume conservation (grossWet, dryVol, agg20+agg10, BBS<=0.2%)",
+      "category": "verifier_project_conservation",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 2.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "S15_SLAB",
+          "member_type": "slab",
+          "subtype": "two_way",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "lx_m": 4.0,
+          "ly_m": 3.0,
+          "thickness_m": 0.15,
+          "main_bar_dia_mm": 8,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "cranks_per_bar": 0,
+          "bends_90_per_bar": 0,
+          "top_extra_sides": 0
+        },
+        {
+          "id": "B15_BEAM",
+          "member_type": "beam",
+          "qty": 2,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.23,
+          "depth_m": 0.45,
+          "length_m": 4.0,
+          "slab_thickness_m": 0.15,
+          "top_bar_count": 2,
+          "top_bar_dia_mm": 16,
+          "bottom_bar_count": 3,
+          "bottom_bar_dia_mm": 16,
+          "extra_bar_count": 0,
+          "extra_bar_dia_mm": 0,
+          "stirrup_legs": 2,
+          "stirrup_dia_mm": 8,
+          "stirrup_spacing_m": 0.15
+        },
+        {
+          "id": "C15_COL",
+          "member_type": "column",
+          "qty": 4,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "width_m": 0.3,
+          "depth_m": 0.45,
+          "height_m": 3.2,
+          "primary_bar_count": 6,
+          "primary_bar_dia_mm": 16,
+          "secondary_bar_count": 0,
+          "secondary_bar_dia_mm": 0,
+          "include_lap": false,
+          "tie_dia_mm": 8,
+          "tie_conf_spacing_m": 0.1,
+          "tie_unconf_spacing_m": 0.2
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R15_S1",
+          "element_type": "SLAB",
+          "mark": "S15_SLAB",
+          "width": "",
+          "depth_or_thick": "150mm",
+          "span_or_length": "4.0m",
+          "breadth": "3.0m",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "8mm @ 150mm",
+          "dist_or_sec_rebar_spec": "8mm @ 200mm",
+          "stirrup_or_tie_spec": "",
+          "source_unit": "m",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        },
+        {
+          "row_id": "R15_B1",
+          "element_type": "BEAM",
+          "mark": "B15_BEAM",
+          "width": "230mm",
+          "depth_or_thick": "450mm",
+          "span_or_length": "4.0m",
+          "breadth": "150mm",
+          "plan_count": "2",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "2-16mm top, 3-16mm bot",
+          "dist_or_sec_rebar_spec": "",
+          "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+          "source_unit": "mm",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        },
+        {
+          "row_id": "R15_C1",
+          "element_type": "COLUMN",
+          "mark": "C15_COL",
+          "width": "300mm",
+          "depth_or_thick": "450mm",
+          "span_or_length": "3.2m",
+          "breadth": "",
+          "plan_count": "4",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "6-16mm",
+          "dist_or_sec_rebar_spec": "",
+          "stirrup_or_tie_spec": "8mm @ 100/200mm",
+          "source_unit": "mm",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 4.08,
+        "gross_wet_m3": 4.1616,
+        "dry_vol_m3": 6.4089,
+        "gross_wet_cuft": 146.9657,
+        "gross_wet_brass": 1.4697,
+        "cement_m3": 1.1652,
+        "cement_bags": 33.29,
+        "cement_kg": 1664.64,
+        "sand_m3": 1.7479,
+        "sand_kg": 2796.6,
+        "sand_cuft": 61.7256,
+        "sand_brass": 0.6173,
+        "agg_total_m3": 3.4957,
+        "agg_20mm_m3": 1.2585,
+        "agg_10mm_m3": 2.2373,
+        "agg_kg": 5243.62,
+        "agg_20mm_kg": 1887.7,
+        "agg_10mm_kg": 3355.91,
+        "total_net_steel_kg": 369.82,
+        "total_binding_wire_kg": 4.07,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 334.64,
+            "weight_kg": 132.04,
+            "bars_12m": 28,
+            "bundles": 3
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 150.66,
+            "weight_kg": 237.78,
+            "bars_12m": 13,
+            "bundles": 5
+          }
+        ],
+        "members": [
+          {
+            "id": "S15_SLAB",
+            "net_wet_m3": 1.8,
+            "steel_kg": 56.53,
+            "steel_intensity_kg_m3": 31.41,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "main",
+                "dia_mm": 8,
+                "count": 27,
+                "cut_length_m": 2.96,
+                "laps_per_bar": 0,
+                "total_length_m": 79.92,
+                "weight_kg": 31.53
+              },
+              {
+                "mark": "dist",
+                "dia_mm": 8,
+                "count": 16,
+                "cut_length_m": 3.96,
+                "laps_per_bar": 0,
+                "total_length_m": 63.36,
+                "weight_kg": 25.0
+              }
+            ]
+          },
+          {
+            "id": "B15_BEAM",
+            "net_wet_m3": 0.552,
+            "steel_kg": 115.85,
+            "steel_intensity_kg_m3": 209.87,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "top",
+                "dia_mm": 16,
+                "count": 4,
+                "cut_length_m": 5.5,
+                "laps_per_bar": 0,
+                "total_length_m": 22.02,
+                "weight_kg": 34.75
+              },
+              {
+                "mark": "bottom",
+                "dia_mm": 16,
+                "count": 6,
+                "cut_length_m": 5.5,
+                "laps_per_bar": 0,
+                "total_length_m": 33.02,
+                "weight_kg": 52.12
+              },
+              {
+                "mark": "stirrup_2L",
+                "dia_mm": 8,
+                "count": 54,
+                "cut_length_m": 1.36,
+                "laps_per_bar": 0,
+                "total_length_m": 73.44,
+                "weight_kg": 28.98
+              }
+            ]
+          },
+          {
+            "id": "C15_COL",
+            "net_wet_m3": 1.728,
+            "steel_kg": 197.44,
+            "steel_intensity_kg_m3": 114.26,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "primary",
+                "dia_mm": 16,
+                "count": 24,
+                "cut_length_m": 3.98,
+                "laps_per_bar": 0,
+                "total_length_m": 95.62,
+                "weight_kg": 150.91
+              },
+              {
+                "mark": "tie",
+                "dia_mm": 8,
+                "count": 88,
+                "cut_length_m": 1.34,
+                "laps_per_bar": 0,
+                "total_length_m": 117.92,
+                "weight_kg": 46.53
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_16",
+      "name": "Isolated sloped footing (2.0m x 2.0m) + orthogonal mesh + pedestal starters",
+      "category": "footing",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "F1_SLOPED",
+          "member_type": "footing",
+          "subtype": "isolated_sloped",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "length_m": 2.0,
+          "breadth_m": 2.0,
+          "edge_depth_m": 0.25,
+          "total_depth_m": 0.55,
+          "col_width_m": 0.3,
+          "col_depth_m": 0.45,
+          "bar_x_dia_mm": 12,
+          "bar_x_spacing_m": 0.15,
+          "bar_y_dia_mm": 12,
+          "bar_y_spacing_m": 0.15,
+          "starter_count": 6,
+          "starter_dia_mm": 16,
+          "starter_foot_hook_m": 0.3
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R16_F1",
+          "element_type": "FOOTING",
+          "mark": "F1_SLOPED",
+          "width": "2.0m",
+          "depth_or_thick": "0.25m/0.55m",
+          "span_or_length": "2.0m",
+          "breadth": "2.0m",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "12mm @ 150mm both ways",
+          "dist_or_sec_rebar_spec": "6-16mm starters",
+          "stirrup_or_tie_spec": "",
+          "source_unit": "m",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 1.487,
+        "gross_wet_m3": 1.487,
+        "dry_vol_m3": 2.29,
+        "gross_wet_cuft": 52.5124,
+        "gross_wet_brass": 0.5251,
+        "cement_m3": 0.4164,
+        "cement_bags": 11.9,
+        "cement_kg": 594.79,
+        "sand_m3": 0.6245,
+        "sand_kg": 999.25,
+        "sand_cuft": 22.0552,
+        "sand_brass": 0.2206,
+        "agg_total_m3": 1.2491,
+        "agg_20mm_m3": 0.4497,
+        "agg_10mm_m3": 0.7994,
+        "agg_kg": 1873.6,
+        "agg_20mm_kg": 674.5,
+        "agg_10mm_kg": 1199.1,
+        "total_net_steel_kg": 68.19,
+        "total_binding_wire_kg": 0.75,
+        "bar_summary": [
+          {
+            "dia_mm": 12,
+            "total_length_m": 60.26,
+            "weight_kg": 53.49,
+            "bars_12m": 6,
+            "bundles": 2
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 9.31,
+            "weight_kg": 14.7,
+            "bars_12m": 1,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "F1_SLOPED",
+            "net_wet_m3": 1.487,
+            "steel_kg": 68.19,
+            "steel_intensity_kg_m3": 45.86,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "bottom_mesh_x",
+                "dia_mm": 12,
+                "count": 14,
+                "cut_length_m": 2.15,
+                "laps_per_bar": 0,
+                "total_length_m": 30.13,
+                "weight_kg": 26.75
+              },
+              {
+                "mark": "bottom_mesh_y",
+                "dia_mm": 12,
+                "count": 14,
+                "cut_length_m": 2.15,
+                "laps_per_bar": 0,
+                "total_length_m": 30.13,
+                "weight_kg": 26.75
+              },
+              {
+                "mark": "pedestal_starter",
+                "dia_mm": 16,
+                "count": 6,
+                "cut_length_m": 1.55,
+                "laps_per_bar": 0,
+                "total_length_m": 9.31,
+                "weight_kg": 14.7
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "min_dir_steel_pct": 0.12,
+          "intensity_bounds_kg_m3": [
+            25.0,
+            160.0
+          ],
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_17",
+      "name": "Staircase flight (waist slab + 11 steps + 1.2m landing)",
+      "category": "staircase",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "ST1_FLIGHT",
+          "member_type": "staircase",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "run_m": 3.0,
+          "rise_m": 1.65,
+          "width_m": 1.2,
+          "waist_thickness_m": 0.15,
+          "tread_m": 0.27,
+          "riser_m": 0.15,
+          "num_steps": 11,
+          "landing_length_m": 1.2,
+          "num_landings": 1,
+          "main_bar_dia_mm": 12,
+          "main_spacing_m": 0.15,
+          "dist_bar_dia_mm": 8,
+          "dist_spacing_m": 0.2,
+          "landing_bar_dia_mm": 10,
+          "landing_spacing_m": 0.15
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R17_ST1",
+          "element_type": "STAIRCASE",
+          "mark": "ST1_FLIGHT",
+          "width": "1.2m",
+          "depth_or_thick": "0.15m",
+          "span_or_length": "3.0m",
+          "breadth": "1.65m",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "12mm @ 150mm",
+          "dist_or_sec_rebar_spec": "8mm @ 200mm",
+          "stirrup_or_tie_spec": "",
+          "source_unit": "m",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 1.0996,
+        "gross_wet_m3": 1.0996,
+        "dry_vol_m3": 1.6934,
+        "gross_wet_cuft": 38.8316,
+        "gross_wet_brass": 0.3883,
+        "cement_m3": 0.3079,
+        "cement_bags": 8.8,
+        "cement_kg": 439.83,
+        "sand_m3": 0.4618,
+        "sand_kg": 738.92,
+        "sand_cuft": 16.3093,
+        "sand_brass": 0.1631,
+        "agg_total_m3": 0.9237,
+        "agg_20mm_m3": 0.3325,
+        "agg_10mm_m3": 0.5911,
+        "agg_kg": 1385.48,
+        "agg_20mm_kg": 498.77,
+        "agg_10mm_kg": 886.71,
+        "total_net_steel_kg": 56.89,
+        "total_binding_wire_kg": 0.63,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 27.84,
+            "weight_kg": 10.98,
+            "bars_12m": 3,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 10,
+            "total_length_m": 14.85,
+            "weight_kg": 9.16,
+            "bars_12m": 2,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 41.4,
+            "weight_kg": 36.75,
+            "bars_12m": 4,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "ST1_FLIGHT",
+            "net_wet_m3": 1.0996,
+            "steel_kg": 56.89,
+            "steel_intensity_kg_m3": 51.74,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "waist_main",
+                "dia_mm": 12,
+                "count": 9,
+                "cut_length_m": 4.6,
+                "laps_per_bar": 0,
+                "total_length_m": 41.4,
+                "weight_kg": 36.75
+              },
+              {
+                "mark": "waist_dist",
+                "dia_mm": 8,
+                "count": 18,
+                "cut_length_m": 1.16,
+                "laps_per_bar": 0,
+                "total_length_m": 20.88,
+                "weight_kg": 8.24
+              },
+              {
+                "mark": "landing_main",
+                "dia_mm": 10,
+                "count": 9,
+                "cut_length_m": 1.65,
+                "laps_per_bar": 0,
+                "total_length_m": 14.85,
+                "weight_kg": 9.16
+              },
+              {
+                "mark": "landing_dist",
+                "dia_mm": 8,
+                "count": 6,
+                "cut_length_m": 1.16,
+                "laps_per_bar": 0,
+                "total_length_m": 6.96,
+                "weight_kg": 2.75
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "intensity_bounds_kg_m3": [
+            35.0,
+            190.0
+          ],
+          "violations": []
+        }
+      }
+    },
+    {
+      "id": "case_18",
+      "name": "Shear wall (3.5m x 3.0m x 0.25m, two-curtain grids & boundary element ties)",
+      "category": "shear_wall",
+      "mix_config": {
+        "mode": "nominal_m20",
+        "concrete_grade": "M25",
+        "steel_grade": "Fe500",
+        "wastage_percent": 0.0,
+        "cement_kg_per_m3": null,
+        "bags_per_m3": null,
+        "fine_agg_fraction": 0.35,
+        "fine_agg_ratio": 1.5,
+        "coarse_agg_ratio": 3.0,
+        "agg_20mm_ratio": 0.36,
+        "beam_cover_mm": 20.0
+      },
+      "members": [
+        {
+          "id": "SW1_CORE",
+          "member_type": "shear_wall",
+          "qty": 1,
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "length_m": 3.5,
+          "height_m": 3.0,
+          "thickness_m": 0.25,
+          "vert_bar_dia_mm": 12,
+          "vert_spacing_m": 0.15,
+          "horiz_bar_dia_mm": 10,
+          "horiz_spacing_m": 0.175,
+          "boundary_zone_length_m": 0.5,
+          "boundary_bar_count": 4,
+          "boundary_bar_dia_mm": 16,
+          "boundary_tie_dia_mm": 8,
+          "boundary_tie_spacing_m": 0.1
+        }
+      ],
+      "raw_stage3_rows": [
+        {
+          "row_id": "R18_SW1",
+          "element_type": "SHEAR_WALL",
+          "mark": "SW1_CORE",
+          "width": "0.25m",
+          "depth_or_thick": "3.0m",
+          "span_or_length": "3.5m",
+          "breadth": "",
+          "plan_count": "1",
+          "concrete_grade": "M25",
+          "steel_grade": "Fe500",
+          "main_rebar_spec": "2-curtain 12mm @ 150mm",
+          "dist_or_sec_rebar_spec": "2-curtain 10mm @ 175mm",
+          "stirrup_or_tie_spec": "8mm @ 100mm BE ties",
+          "source_unit": "m",
+          "status_flag": "OK",
+          "manual_review_status": "VERIFIED"
+        }
+      ],
+      "expected": {
+        "net_wet_m3": 2.625,
+        "gross_wet_m3": 2.625,
+        "dry_vol_m3": 4.0425,
+        "gross_wet_cuft": 92.7011,
+        "gross_wet_brass": 0.927,
+        "cement_m3": 0.735,
+        "cement_bags": 21.0,
+        "cement_kg": 1050.0,
+        "sand_m3": 1.1025,
+        "sand_kg": 1764.0,
+        "sand_cuft": 38.9345,
+        "sand_brass": 0.3893,
+        "agg_total_m3": 2.205,
+        "agg_20mm_m3": 0.7938,
+        "agg_10mm_m3": 1.4112,
+        "agg_kg": 3307.5,
+        "agg_20mm_kg": 1190.7,
+        "agg_10mm_kg": 2116.8,
+        "total_net_steel_kg": 320.96,
+        "total_binding_wire_kg": 3.53,
+        "bar_summary": [
+          {
+            "dia_mm": 8,
+            "total_length_m": 90.52,
+            "weight_kg": 35.72,
+            "bars_12m": 8,
+            "bundles": 1
+          },
+          {
+            "dia_mm": 10,
+            "total_length_m": 137.16,
+            "weight_kg": 84.56,
+            "bars_12m": 12,
+            "bundles": 2
+          },
+          {
+            "dia_mm": 12,
+            "total_length_m": 172.22,
+            "weight_kg": 152.9,
+            "bars_12m": 15,
+            "bundles": 3
+          },
+          {
+            "dia_mm": 16,
+            "total_length_m": 30.27,
+            "weight_kg": 47.78,
+            "bars_12m": 3,
+            "bundles": 1
+          }
+        ],
+        "members": [
+          {
+            "id": "SW1_CORE",
+            "net_wet_m3": 2.625,
+            "steel_kg": 320.96,
+            "steel_intensity_kg_m3": 122.27,
+            "warnings": [],
+            "bbs_lines": [
+              {
+                "mark": "curtain_vert",
+                "dia_mm": 12,
+                "count": 48,
+                "cut_length_m": 3.59,
+                "laps_per_bar": 0,
+                "total_length_m": 172.22,
+                "weight_kg": 152.9
+              },
+              {
+                "mark": "curtain_horiz",
+                "dia_mm": 10,
+                "count": 36,
+                "cut_length_m": 3.81,
+                "laps_per_bar": 0,
+                "total_length_m": 137.16,
+                "weight_kg": 84.56
+              },
+              {
+                "mark": "boundary_vert",
+                "dia_mm": 16,
+                "count": 8,
+                "cut_length_m": 3.78,
+                "laps_per_bar": 0,
+                "total_length_m": 30.27,
+                "weight_kg": 47.78
+              },
+              {
+                "mark": "boundary_tie",
+                "dia_mm": 8,
+                "count": 62,
+                "cut_length_m": 1.46,
+                "laps_per_bar": 0,
+                "total_length_m": 90.52,
+                "weight_kg": 35.72
+              }
+            ]
+          }
+        ],
+        "warnings": [],
+        "verifier": {
+          "passed": true,
+          "stage5_unlocked": true,
+          "min_curtain_steel_pct": 0.25,
+          "intensity_bounds_kg_m3": [
+            55.0,
+            320.0
+          ],
+          "violations": []
+        }
+      }
+    }
+  ]
+}
