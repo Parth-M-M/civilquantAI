@@ -1,0 +1,1 @@
+"""CivilQuant backend application package."""
