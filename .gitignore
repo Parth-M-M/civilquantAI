@@ -1,0 +1,10 @@
+﻿.worktrees/
+.superpowers/
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+data/
+android/.gradle/
+android/**/build/
+android/local.properties
