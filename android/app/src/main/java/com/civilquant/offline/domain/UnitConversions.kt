@@ -49,7 +49,7 @@ object UnitConversions {
     private const val IN_TO_M: Double = 0.0254
 
     private val IMPERIAL_FT_IN_RE = Regex(
-        """^\s*([+-]?\d+(?:\.\d+)?)\s*(?:'|ft|feet|foot)(?:(?:\s*-\s*|\s+)(\d+(?:\.\d+)?)\s*(?:"|in|inch|inches)?)?\s*$""",
+        """^\s*([+-]?\d+(?:\.\d+)?)\s*(?:'|ft|feet|foot)(?:[\s-]*(\d+(?:\.\d+)?)\s*(?:"|in|inch|inches)?)?\s*$""",
         RegexOption.IGNORE_CASE,
     )
     private val IMPERIAL_IN_ONLY_RE = Regex(
@@ -111,8 +111,13 @@ object UnitConversions {
         val normalized = text
             .replace("\u2032", "'")
             .replace("\u2019", "'")
+            .replace("\u2018", "'")
             .replace("\u2033", "\"")
             .replace("\u201d", "\"")
+            .replace("\u201c", "\"")
+            .replace("\u2013", "-")
+            .replace("\u2014", "-")
+            .replace("\u2212", "-")
 
         IMPERIAL_FT_IN_RE.matchEntire(normalized)?.let { m ->
             val feet = m.groupValues[1].toDouble()
@@ -142,9 +147,51 @@ object UnitConversions {
         return if (v != null && v > 0.0) v else 0.0
     }
 
+    /** Parse spacing in meters (plain numbers stay raw; unit-suffixed strings convert to meters). */
+    internal fun parseSpacingMeters(rawSpacing: Any?): Double? {
+        val plain = toFiniteDouble(rawSpacing)
+        if (plain != null) return plain
+        if (rawSpacing !is String) return null
+        val text = rawSpacing.trim()
+        if (text.isEmpty()) return null
+        val normalized = text
+            .replace("\u2032", "'")
+            .replace("\u2019", "'")
+            .replace("\u2018", "'")
+            .replace("\u2033", "\"")
+            .replace("\u201d", "\"")
+            .replace("\u201c", "\"")
+            .replace("\u2013", "-")
+            .replace("\u2014", "-")
+            .replace("\u2212", "-")
+
+        IMPERIAL_FT_IN_RE.matchEntire(normalized)?.let { m ->
+            val feet = m.groupValues[1].toDouble()
+            val inches = m.groupValues[2].takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
+            val meters = feet * FT_TO_M + inches * IN_TO_M
+            return if (meters.isFinite()) meters else null
+        }
+        IMPERIAL_IN_ONLY_RE.matchEntire(normalized)?.let { m ->
+            val meters = m.groupValues[1].toDouble() * IN_TO_M
+            return if (meters.isFinite()) meters else null
+        }
+        METRIC_RE.matchEntire(normalized)?.let { m ->
+            val num = m.groupValues[1].toDouble()
+            val unit = m.groupValues[2].lowercase()
+            val factor = when (unit) {
+                "mm" -> 0.001
+                "cm" -> 0.01
+                else -> 1.0
+            }
+            val meters = num * factor
+            return if (meters.isFinite()) meters else null
+        }
+        return null
+    }
+
     /** Return IS 456 development length multiplier (in bar diameters). */
     fun getLdFactor(concreteGrade: String?, steelGrade: String?): Int {
-        if (concreteGrade.isNullOrEmpty() || steelGrade.isNullOrEmpty()) return DEFAULT_LD_FACTOR
+        if (concreteGrade.isNullOrBlank() || steelGrade.isNullOrBlank()) return DEFAULT_LD_FACTOR
         val cNorm = concreteGrade.trim().uppercase()
         val sRaw = steelGrade.trim().uppercase().replace(" ", "")
         val sNorm = if (sRaw.startsWith("FE")) "Fe" + sRaw.substring(2) else sRaw

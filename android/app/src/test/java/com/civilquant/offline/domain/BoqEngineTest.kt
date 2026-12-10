@@ -347,10 +347,12 @@ class BoqEngineTest {
             val actual = if (inputEl.isJsonPrimitive && inputEl.asJsonPrimitive.isNumber) {
                 UnitConversions.snapDiameterMm(inputEl.asDouble)
             } else {
-                UnitConversions.snapDiameterMm(Double.NaN)
+                UnitConversions.snapDiameterMm(inputEl.asString)
             }
             assertEquals(vec.intVal("expected_mm"), actual)
         }
+        assertEquals(0, UnitConversions.snapDiameterMm("NaN"))
+        assertEquals(0, UnitConversions.snapDiameterMm(Double.NaN))
     }
 
     @Test
@@ -520,6 +522,15 @@ class BoqEngineTest {
                 assertEquals(0.2048, report.minSteelPct.getValue("Fe415"), 0.001)
                 assertEquals(0.17, report.minSteelPct.getValue("Fe500"), 0.001)
                 assertEquals(4.0, report.maxSteelPct, 0.0)
+            }
+            if (caseId in setOf("case_14", "case_16", "case_17", "case_18")) {
+                val expBounds = caseObj.getAsJsonObject("expected")
+                    .getAsJsonObject("verifier")
+                    .getAsJsonArray("intensity_bounds_kg_m3")
+                val mType = members[0].memberType.trim().lowercase()
+                val actualBounds = report.intensityBoundsKgM3.getValue(mType)
+                assertEquals(expBounds[0].asDouble, actualBounds.first, 0.0)
+                assertEquals(expBounds[1].asDouble, actualBounds.second, 0.0)
             }
         }
     }
@@ -713,5 +724,261 @@ class BoqEngineTest {
         assertFalse(unresolvableRes.report.passed)
         assertFalse(unresolvableRes.report.stage5Unlocked)
         assertFalse(unresolvableRes.signoff.isValid)
+    }
+
+    @Test
+    fun testBlankGradeFallbackBeamCoverNanAndUnitParsing() {
+        val nanMix = MixConfig(
+            mode = "nominal_m20",
+            concreteGrade = "M25",
+            steelGrade = "Fe500",
+            beamCoverMm = Double.NaN,
+        )
+        val blankBeam = MemberInput(
+            id = "B_BLANK",
+            memberType = "beam",
+            qty = 1,
+            concreteGrade = "   ",
+            steelGrade = "",
+            widthM = 0.23,
+            depthM = 0.45,
+            lengthM = 4.0,
+            slabThicknessM = 0.15,
+            topBarCount = 2,
+            topBarDiaMm = 16,
+            bottomBarCount = 3,
+            bottomBarDiaMm = 16,
+            stirrupLegs = 2,
+            stirrupDiaMm = 8,
+            stirrupSpacingM = 0.15,
+        )
+        val explicitMix = MixConfig(
+            mode = "nominal_m20",
+            concreteGrade = "M25",
+            steelGrade = "Fe500",
+            beamCoverMm = 20.0,
+        )
+        val explicitBeam = blankBeam.copy(concreteGrade = "M25", steelGrade = "Fe500")
+        assertEquals(
+            BoqEngine.calculateProjectBoq(listOf(explicitBeam), explicitMix),
+            BoqEngine.calculateProjectBoq(listOf(blankBeam), nanMix),
+        )
+
+        val negCoverMix = explicitMix.copy(beamCoverMm = -5.0)
+        val zeroCoverMix = explicitMix.copy(beamCoverMm = 0.0)
+        assertEquals(
+            BoqEngine.calculateProjectBoq(listOf(explicitBeam), zeroCoverMix),
+            BoqEngine.calculateProjectBoq(listOf(explicitBeam), negCoverMix),
+        )
+
+        assertEquals(0.4572, UnitConversions.parseLengthToMeters("1'6\""), 1e-9)
+        assertEquals(3.2004, UnitConversions.parseLengthToMeters("10\u2032\u20136\u2033"), 1e-9)
+        assertEquals(3.2004, UnitConversions.parseLengthToMeters("10\u2032\u20146\u2033"), 1e-9)
+        assertEquals(3.2004, UnitConversions.parseLengthToMeters("10\u20186\u201c"), 1e-9)
+        assertEquals(0.0, UnitConversions.parseLengthToMeters("\u22125.0"), 0.0)
+    }
+
+    @Test
+    fun testBarCountEpsilonUnitSuffixedSpacingAndColumnEdgeWarnings() {
+        val mix = MixConfig(mode = "nominal_m20", concreteGrade = "M25", steelGrade = "Fe500")
+        val slab = MemberInput(
+            id = "SLAB_EPS",
+            memberType = "slab",
+            subtype = "two_way",
+            qty = 1,
+            lxM = 1.2,
+            lyM = 1.4,
+            thicknessM = 0.15,
+            mainBarDiaMm = 10,
+            mainSpacingM = 0.2,
+            distBarDiaMm = 8,
+            distSpacingM = 0.2,
+        )
+        val beam = MemberInput(
+            id = "BEAM_EPS",
+            memberType = "beam",
+            qty = 1,
+            widthM = 0.23,
+            depthM = 0.4,
+            lengthM = 0.6,
+            slabThicknessM = 0.15,
+            topBarCount = 2,
+            topBarDiaMm = 12,
+            bottomBarCount = 2,
+            bottomBarDiaMm = 12,
+            stirrupLegs = 2,
+            stirrupDiaMm = 8,
+            stirrupSpacingM = 0.1,
+        )
+        val beamSuffixed = beam.copy(id = "B_SUF", lengthM = 4.0, stirrupSpacingM = "150mm")
+        val beamInch = beam.copy(id = "B_INCH", lengthM = 4.0, stirrupSpacingM = "6\"")
+        val sunkNoChair = MemberInput(
+            id = "SUNK_0",
+            memberType = "slab",
+            subtype = "sunk",
+            qty = 1,
+            lxM = 3.0,
+            lyM = 2.0,
+            thicknessM = 0.125,
+            dropDepthM = 0.3,
+            wallThickM = 0.15,
+            chairDiaMm = 0,
+            chairRatePerM2 = 0.0,
+            mainBarDiaMm = 8,
+            mainSpacingM = "150mm",
+            distBarDiaMm = 8,
+            distSpacingM = "200mm",
+        )
+        val tallColNoUnconf = MemberInput(
+            id = "COL_NO_UNCONF",
+            memberType = "column",
+            qty = 1,
+            widthM = 0.3,
+            depthM = 0.45,
+            heightM = 3.2,
+            primaryBarCount = 6,
+            primaryBarDiaMm = 16,
+            tieDiaMm = 8,
+            tieConfSpacingM = 0.1,
+            tieUnconfSpacingM = 0.0,
+        )
+
+        val res = BoqEngine.calculateProjectBoq(
+            listOf(slab, beam, beamSuffixed, beamInch, sunkNoChair, tallColNoUnconf),
+            mix,
+        )
+        val slabLines = res.members[0].bbsLines.associate { it.mark to it.count }
+        val beamLines = res.members[1].bbsLines.associate { it.mark to it.count }
+        assertEquals(8, slabLines.getValue("main"))
+        assertEquals(7, slabLines.getValue("dist"))
+        assertEquals(7, beamLines.getValue("stirrup_2L"))
+        assertTrue(res.members[2].warnings.isEmpty())
+        assertEquals(27, res.members[2].bbsLines[2].count)
+        assertTrue(res.members[3].warnings.isEmpty())
+        assertEquals(27, res.members[3].bbsLines[2].count)
+        assertTrue(res.members[4].warnings.isEmpty())
+        assertEquals(listOf("main", "dist"), res.members[4].bbsLines.map { it.mark })
+        assertTrue("INVALID_SPACING_OR_DIA" in res.members[5].warnings)
+    }
+
+    @Test
+    fun testMultiPassCascadeAndRawRebarMismatchDetection() {
+        val c12 = casesById.getValue("case_12")
+        val c12Rows = buildRawRows(c12.getAsJsonArray("raw_stage3_rows"))
+        val c12Members = buildMembers(c12.getAsJsonArray("members"))
+        val c12Mix = buildMixConfig(c12.getAsJsonObject("mix_config"))
+
+        val cascadingCol = c12Members[0].copy(
+            tieDiaMm = 100.0,
+            tieConfSpacingM = 0.008,
+            tieUnconfSpacingM = 200.0,
+        )
+
+        val res1 = BaselineBoundsChecker.runVerifiedCalculationLoop(
+            c12Rows,
+            listOf(cascadingCol),
+            c12Mix,
+            SignOffState(isValid = true, signedBy = "eng@civilquant.local", snapshotSha256 = "c1"),
+            maxRecalcPasses = 1,
+        )
+        assertFalse(res1.report.passed)
+        assertEquals(1, res1.report.recalcPasses)
+        assertFalse(res1.report.stage5Unlocked)
+        assertFalse(res1.signoff.isValid)
+
+        val res2 = BaselineBoundsChecker.runVerifiedCalculationLoop(
+            c12Rows,
+            listOf(cascadingCol),
+            c12Mix,
+            SignOffState(isValid = true, signedBy = "eng@civilquant.local", snapshotSha256 = "c2"),
+            maxRecalcPasses = 2,
+        )
+        assertTrue(res2.report.passed)
+        assertEquals(2, res2.report.recalcPasses)
+        assertFalse(res2.report.stage5Unlocked)
+        assertFalse(res2.signoff.isValid)
+        assertEquals(2, res2.report.patchesApplied.size)
+        assertEquals(46.81, res2.boqResult.totalNetSteelKg, 0.0)
+
+        val overCapRes = BaselineBoundsChecker.runVerifiedCalculationLoop(
+            c12Rows,
+            listOf(cascadingCol.copy(widthM = 2.5)),
+            c12Mix,
+            SignOffState(isValid = true, signedBy = "eng@civilquant.local", snapshotSha256 = "c3"),
+            maxRecalcPasses = 2,
+        )
+        assertFalse(overCapRes.report.passed)
+        assertEquals(2, overCapRes.report.recalcPasses)
+        assertFalse(overCapRes.report.stage5Unlocked)
+        assertFalse(overCapRes.signoff.isValid)
+
+        // RawStage3Row rebar spec mismatch & variant checks
+        val badColReport = BaselineBoundsChecker.verifyBaselineBounds(
+            listOf(c12Rows[0].copy(mainRebarSpec = "8-20mm")),
+            c12Members,
+            c12Mix,
+            BoqEngine.calculateProjectBoq(c12Members, c12Mix),
+        )
+        assertFalse(badColReport.passed)
+        assertTrue(badColReport.violations.any { it.code == "RAW_REBAR_MISMATCH" })
+
+        val c13 = casesById.getValue("case_13")
+        val c13Rows = buildRawRows(c13.getAsJsonArray("raw_stage3_rows"))
+        val c13Members = buildMembers(c13.getAsJsonArray("members"))
+        val c13Mix = buildMixConfig(c13.getAsJsonObject("mix_config"))
+
+        val hyphenRes = BaselineBoundsChecker.verifyBaselineBounds(
+            listOf(c13Rows[0].copy(stirrupOrTieSpec = "2L-8mm @ 150mm"), c13Rows[1]),
+            c13Members,
+            c13Mix,
+            BoqEngine.calculateProjectBoq(c13Members, c13Mix),
+        )
+        assertTrue(hyphenRes.passed)
+
+        val badLegsRes = BaselineBoundsChecker.verifyBaselineBounds(
+            listOf(c13Rows[0].copy(stirrupOrTieSpec = "4L-8mm @ 150mm"), c13Rows[1]),
+            c13Members,
+            c13Mix,
+            BoqEngine.calculateProjectBoq(c13Members, c13Mix),
+        )
+        assertFalse(badLegsRes.passed)
+        assertTrue(badLegsRes.violations.any { it.code == "RAW_REBAR_MISMATCH" })
+
+        // Raw-mm dia/spacing swap (dia=150, sp=8) is caught and autopatched
+        val swappedBeamRes = BaselineBoundsChecker.runVerifiedCalculationLoop(
+            c13Rows,
+            listOf(c13Members[0].copy(stirrupDiaMm = 150, stirrupSpacingM = 8), c13Members[1]),
+            c13Mix,
+            SignOffState(isValid = true, signedBy = "eng@civilquant.local", snapshotSha256 = "s_raw"),
+            maxRecalcPasses = 2,
+        )
+        assertTrue(swappedBeamRes.report.passed)
+        assertTrue(swappedBeamRes.report.patchesApplied.any { it.rule == "mm_in_stirrup_swap" })
+        assertFalse(swappedBeamRes.signoff.isValid)
+
+        // Unmatched raw row + duplicate member/row detection
+        val dupReport = BaselineBoundsChecker.verifyBaselineBounds(
+            listOf(c12Rows[0], c12Rows[0].copy(rowId = "R_DUP"), c12Rows[0].copy(rowId = "R_EXTRA", mark = "MISSING_MEM")),
+            listOf(c12Members[0], c12Members[0]),
+            c12Mix,
+            BoqEngine.calculateProjectBoq(c12Members, c12Mix),
+        )
+        val dupCodes = dupReport.violations.map { it.code }.toSet()
+        assertTrue("UNMATCHED_RAW_ROW" in dupCodes)
+        assertTrue("DUPLICATE_RAW_ROW_MARK" in dupCodes)
+        assertTrue("DUPLICATE_MEMBER_ID" in dupCodes)
+
+        // Verifier ROUND_HALF_UP midpoint check (0.02665 -> 0.0267)
+        val c14 = casesById.getValue("case_14")
+        val c14Members = buildMembers(c14.getAsJsonArray("members"))
+        val c14Mix = buildMixConfig(c14.getAsJsonObject("mix_config"))
+        val midSlab = c14Members[0].copy(id = "S_MID_RHU", lxM = 0.5, lyM = 0.533, thicknessM = 0.1)
+        val midReport = BaselineBoundsChecker.verifyBaselineBounds(
+            emptyList(),
+            listOf(midSlab),
+            c14Mix,
+            BoqEngine.calculateProjectBoq(listOf(midSlab), c14Mix),
+        )
+        assertEquals(0.0267, midReport.baselineVolumesM3.getValue("S_MID_RHU"), 0.0)
     }
 }

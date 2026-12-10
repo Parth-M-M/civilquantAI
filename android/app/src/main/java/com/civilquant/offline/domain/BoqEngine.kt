@@ -206,7 +206,7 @@ object BoqEngine {
         warnings: MutableList<String>,
     ): Pair<Int, Double>? {
         val (dia, diaOk) = resolveBarDia(rawDia, warnings)
-        val spacing = UnitConversions.toFiniteDouble(rawSpacing)
+        val spacing = UnitConversions.parseSpacingMeters(rawSpacing)
         val spacingOk = spacing != null && spacing >= 0.0
 
         if (!diaOk || !spacingOk) {
@@ -320,13 +320,13 @@ object BoqEngine {
             if (mainSpec != null) {
                 val (mainDia, mainSp) = mainSpec
                 val dMain = mainDia / 1000.0
-                val mainCnt = (floor(ly / mainSp).toInt() + 1) * qty
+                val mainCnt = (floor(ly / mainSp + 1e-9).toInt() + 1) * qty
                 val mainCut = max(0.0, lx - coverM) + ldFactor * dMain
                 entries.add(makeBbsEntry("main", mainDia, mainCnt, mainCut, ldFactor))
             }
             if (distSpec != null) {
                 val (distDia, distSp) = distSpec
-                val distCnt = (floor(lx / distSp).toInt() + 1) * qty
+                val distCnt = (floor(lx / distSp + 1e-9).toInt() + 1) * qty
                 val distCut = max(0.0, ly - 2.0 * coverM)
                 entries.add(makeBbsEntry("dist", distDia, distCnt, distCut, ldFactor))
             }
@@ -343,7 +343,7 @@ object BoqEngine {
             val (mainDia, mainSp) = mainSpec
             val dMain = mainDia / 1000.0
             val hCrank = max(0.0, tM - 2.0 * coverM - dMain)
-            val mainCnt = (floor(longSpan / mainSp).toInt() + 1) * qty
+            val mainCnt = (floor(longSpan / mainSp + 1e-9).toInt() + 1) * qty
             val mainCut = (
                 max(0.0, shortSpan - 2.0 * coverM)
                     + hookAdd
@@ -358,10 +358,10 @@ object BoqEngine {
             val topSpec = resolveBarSpec(member.topExtraDiaMm, member.topExtraSpacingM, warnings)
             if (topSpec != null) {
                 val (topDia, topSp) = topSpec
-                val topMainCnt = topSides * (floor(longSpan / topSp).toInt() + 1) * qty
+                val topMainCnt = topSides * (floor(longSpan / topSp + 1e-9).toInt() + 1) * qty
                 entries.add(makeBbsEntry("top_extra_main", topDia, topMainCnt, shortSpan / 4.0, ldFactor))
                 if (subtype == "two_way") {
-                    val topDistCnt = topSides * (floor(shortSpan / topSp).toInt() + 1) * qty
+                    val topDistCnt = topSides * (floor(shortSpan / topSp + 1e-9).toInt() + 1) * qty
                     entries.add(makeBbsEntry("top_extra_dist", topDia, topDistCnt, longSpan / 4.0, ldFactor))
                 }
             }
@@ -370,7 +370,7 @@ object BoqEngine {
         if (distSpec != null) {
             val (distDia, distSp) = distSpec
             val dDist = distDia / 1000.0
-            val distCnt = (floor(shortSpan / distSp).toInt() + 1) * qty
+            val distCnt = (floor(shortSpan / distSp + 1e-9).toInt() + 1) * qty
             val distCut = if (subtype == "two_way") {
                 val hCrankD = max(0.0, tM - 2.0 * coverM - dDist)
                 max(0.0, longSpan - 2.0 * coverM) +
@@ -384,12 +384,14 @@ object BoqEngine {
         }
 
         if (subtype == "sunk") {
-            val chairDia = resolveBarCountSpec(1, member.chairDiaMm, warnings)
             val chairRate = UnitConversions.toFiniteDouble(member.chairRatePerM2) ?: 0.0
-            if (chairDia != null && chairRate > 0.0) {
-                val chairCnt = ceil(lx * ly * qty * chairRate).toInt()
-                val chairCut = 2.0 * max(0.05, tM - 2.0 * coverM) + 0.35
-                entries.add(makeBbsEntry("spacer_chair", chairDia, chairCnt, chairCut, ldFactor))
+            if (chairRate > 0.0) {
+                val chairDia = resolveBarCountSpec(1, member.chairDiaMm, warnings)
+                if (chairDia != null) {
+                    val chairCnt = ceil(lx * ly * qty * chairRate).toInt()
+                    val chairCut = 2.0 * max(0.05, tM - 2.0 * coverM) + 0.35
+                    entries.add(makeBbsEntry("spacer_chair", chairDia, chairCnt, chairCut, ldFactor))
+                }
             }
         }
 
@@ -419,7 +421,9 @@ object BoqEngine {
         }
         val netWetM3 = w * netDepth * length * qty
 
-        val coverM = beamCoverMm / 1000.0
+        val coverVal = UnitConversions.toFiniteDouble(beamCoverMm)
+        val safeCoverMm = if (coverVal != null) max(0.0, coverVal) else 20.0
+        val coverM = safeCoverMm / 1000.0
         val entries = mutableListOf<RawBbsEntry>()
 
         val longitudinalGroups = listOf(
@@ -447,7 +451,7 @@ object BoqEngine {
             if (legs == 4) {
                 stCut += 2.0 * dEff + 20.0 * dSt
             }
-            val stCnt = (floor(length / stSp).toInt() + 1) * qty
+            val stCnt = (floor(length / stSp + 1e-9).toInt() + 1) * qty
             entries.add(makeBbsEntry("stirrup_${legs}L", stDia, stCnt, stCut, ldFactor))
         }
 
@@ -489,8 +493,8 @@ object BoqEngine {
         }
 
         val (tieDia, tieDiaOk) = resolveBarDia(member.tieDiaMm, warnings)
-        val sConf = UnitConversions.toFiniteDouble(member.tieConfSpacingM)
-        val sUnconf = UnitConversions.toFiniteDouble(member.tieUnconfSpacingM)
+        val sConf = UnitConversions.parseSpacingMeters(member.tieConfSpacingM)
+        val sUnconf = UnitConversions.parseSpacingMeters(member.tieUnconfSpacingM)
         if (!tieDiaOk || sConf == null || sConf < 0.0 || (sUnconf != null && sUnconf < 0.0)) {
             addWarning(warnings, "INVALID_SPACING_OR_DIA")
         } else if (tieDia > 0 && sConf <= 0.0) {
@@ -504,13 +508,14 @@ object BoqEngine {
 
             val lo = maxOf(b, depth, height / 6.0, 0.45)
             val tieCount = if (height <= 2.0 * lo) {
-                floor(height / sConf).toInt() + 1
+                floor(height / sConf + 1e-9).toInt() + 1
             } else {
                 val hUnconf = height - 2.0 * lo
-                val confTies = 2 * (floor(lo / sConf).toInt() + 1)
+                val confTies = 2 * (floor(lo / sConf + 1e-9).toInt() + 1)
                 val unconfTies = if (sUnconf != null && sUnconf > 0.0) {
                     max(0, ceil(hUnconf / sUnconf).toInt() - 1)
                 } else {
+                    addWarning(warnings, "INVALID_SPACING_OR_DIA")
                     0
                 }
                 confTies + unconfTies
@@ -554,14 +559,14 @@ object BoqEngine {
 
         resolveBarSpec(member.barXDiaMm, member.barXSpacingM, warnings)?.let { (diaX, spX) ->
             val dX = diaX / 1000.0
-            val cntX = (floor(breadth / spX).toInt() + 1) * qty
+            val cntX = (floor(breadth / spX + 1e-9).toInt() + 1) * qty
             val cutX = max(0.0, length - 2.0 * coverM) + 2.0 * max(0.0, dEdge - 2.0 * coverM) - 4.0 * dX
             entries.add(makeBbsEntry("bottom_mesh_x", diaX, cntX, cutX, ldFactor))
         }
 
         resolveBarSpec(member.barYDiaMm, member.barYSpacingM, warnings)?.let { (diaY, spY) ->
             val dY = diaY / 1000.0
-            val cntY = (floor(length / spY).toInt() + 1) * qty
+            val cntY = (floor(length / spY + 1e-9).toInt() + 1) * qty
             val cutY = max(0.0, breadth - 2.0 * coverM) + 2.0 * max(0.0, dEdge - 2.0 * coverM) - 4.0 * dY
             entries.add(makeBbsEntry("bottom_mesh_y", diaY, cntY, cutY, ldFactor))
         }
@@ -608,7 +613,7 @@ object BoqEngine {
         val entries = mutableListOf<RawBbsEntry>()
 
         resolveBarSpec(member.mainBarDiaMm, member.mainSpacingM, warnings)?.let { (mainDia, mainSp) ->
-            val cntM = (floor(width / mainSp).toInt() + 1) * qty
+            val cntM = (floor(width / mainSp + 1e-9).toInt() + 1) * qty
             val cutM = slopeLen + 2.0 * ldFactor * (mainDia / 1000.0)
             entries.add(makeBbsEntry("waist_main", mainDia, cntM, cutM, ldFactor))
         }
@@ -616,21 +621,21 @@ object BoqEngine {
         val distSpec = resolveBarSpec(member.distBarDiaMm, member.distSpacingM, warnings)
         if (distSpec != null) {
             val (distDia, distSp) = distSpec
-            val cntD = (floor(slopeLen / distSp).toInt() + 1) * qty
+            val cntD = (floor(slopeLen / distSp + 1e-9).toInt() + 1) * qty
             val cutD = max(0.0, width - 2.0 * coverM)
             entries.add(makeBbsEntry("waist_dist", distDia, cntD, cutD, ldFactor))
         }
 
         if (nLandings > 0 && landingLen > 0.0) {
             resolveBarSpec(member.landingBarDiaMm, member.landingSpacingM, warnings)?.let { (landDia, landSp) ->
-                val cntLm = (floor(width / landSp).toInt() + 1) * nLandings * qty
+                val cntLm = (floor(width / landSp + 1e-9).toInt() + 1) * nLandings * qty
                 val cutLm = max(0.0, landingLen - 2.0 * coverM) + ldFactor * (landDia / 1000.0)
                 entries.add(makeBbsEntry("landing_main", landDia, cntLm, cutLm, ldFactor))
             }
             if (distSpec != null) {
                 val (distDia, distSp) = distSpec
                 val effLand = max(0.0, landingLen - 2.0 * coverM)
-                val cntLd = (floor(effLand / distSp).toInt() + 1) * nLandings * qty
+                val cntLd = (floor(effLand / distSp + 1e-9).toInt() + 1) * nLandings * qty
                 val cutLd = max(0.0, width - 2.0 * coverM)
                 entries.add(makeBbsEntry("landing_dist", distDia, cntLd, cutLd, ldFactor))
             }
@@ -659,14 +664,14 @@ object BoqEngine {
         val entries = mutableListOf<RawBbsEntry>()
 
         resolveBarSpec(member.vertBarDiaMm, member.vertSpacingM, warnings)?.let { (vDia, vSp) ->
-            val cntV = 2 * (floor(length / vSp).toInt() + 1) * qty
+            val cntV = 2 * (floor(length / vSp + 1e-9).toInt() + 1) * qty
             val cutV = height + ldFactor * (vDia / 1000.0)
             entries.add(makeBbsEntry("curtain_vert", vDia, cntV, cutV, ldFactor))
         }
 
         resolveBarSpec(member.horizBarDiaMm, member.horizSpacingM, warnings)?.let { (hDia, hSp) ->
             val dH = hDia / 1000.0
-            val cntH = 2 * (floor(height / hSp).toInt() + 1) * qty
+            val cntH = 2 * (floor(height / hSp + 1e-9).toInt() + 1) * qty
             val cutH = max(0.0, length - 2.0 * coverM) + 2.0 * max(0.0, thick - 2.0 * coverM) - 4.0 * dH
             entries.add(makeBbsEntry("curtain_horiz", hDia, cntH, cutH, ldFactor))
         }
@@ -680,7 +685,7 @@ object BoqEngine {
             }
 
             resolveBarSpec(member.boundaryTieDiaMm, member.boundaryTieSpacingM, warnings)?.let { (btDia, btSp) ->
-                val cntBt = 2 * (floor(height / btSp).toInt() + 1) * qty
+                val cntBt = 2 * (floor(height / btSp + 1e-9).toInt() + 1) * qty
                 val beWEff = max(0.0, lBe - 2.0 * coverM)
                 val beTEff = max(0.0, thick - 2.0 * coverM)
                 val cutBt = 2.0 * (beWEff + beTEff) + 20.0 * (btDia / 1000.0)
@@ -791,8 +796,8 @@ object BoqEngine {
 
         for (member in members) {
             val mWarnings = mutableListOf<String>()
-            val cGrade = (member.concreteGrade ?: mixConfig.concreteGrade).trim().uppercase()
-            val sGrade = member.steelGrade ?: mixConfig.steelGrade
+            val cGrade = (member.concreteGrade?.trim()?.ifEmpty { null } ?: mixConfig.concreteGrade.trim()).uppercase()
+            val sGrade = member.steelGrade?.trim()?.ifEmpty { null } ?: mixConfig.steelGrade.trim().ifEmpty { null }
             if (cGrade == "M15") {
                 addWarning(mWarnings, "PCC_ONLY_M15_IN_RCC")
             }

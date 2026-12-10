@@ -44,7 +44,7 @@ _FT_TO_M: float = 0.3048
 _IN_TO_M: float = 0.0254
 
 _IMPERIAL_FT_IN_RE = re.compile(
-    r"""^\s*([+-]?\d+(?:\.\d+)?)\s*(?:'|ft|feet|foot)(?:(?:\s*-\s*|\s+)(\d+(?:\.\d+)?)\s*(?:"|in|inch|inches)?)?\s*$""",
+    r"""^\s*([+-]?\d+(?:\.\d+)?)\s*(?:'|ft|feet|foot)(?:[\s-]*(\d+(?:\.\d+)?)\s*(?:"|in|inch|inches)?)?\s*$""",
     re.IGNORECASE,
 )
 _IMPERIAL_IN_ONLY_RE = re.compile(
@@ -301,8 +301,13 @@ def parse_length_to_meters(raw: str | float | int | None) -> float:
     normalized = (
         text.replace("\u2032", "'")
         .replace("\u2019", "'")
+        .replace("\u2018", "'")
         .replace("\u2033", '"')
         .replace("\u201d", '"')
+        .replace("\u201c", '"')
+        .replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2212", "-")
     )
 
     m_ft_in = _IMPERIAL_FT_IN_RE.match(normalized)
@@ -331,7 +336,7 @@ def parse_length_to_meters(raw: str | float | int | None) -> float:
 
 def get_ld_factor(concrete_grade: str | None, steel_grade: str | None) -> int:
     """Return IS 456 development length multiplier (in bar diameters)."""
-    if not concrete_grade or not steel_grade:
+    if not concrete_grade or not concrete_grade.strip() or not steel_grade or not steel_grade.strip():
         return DEFAULT_LD_FACTOR
     c_norm = concrete_grade.strip().upper()
     s_raw = steel_grade.strip().upper().replace(" ", "")
@@ -361,10 +366,51 @@ def _resolve_bar_dia(raw_dia: Any, warnings: list[str]) -> tuple[int, bool]:
     return snapped, True
 
 
+def _parse_spacing_m(raw_spacing: Any) -> float | None:
+    """Parse spacing in meters (plain numbers stay raw; unit-suffixed strings convert to meters)."""
+    plain = _to_finite_float(raw_spacing)
+    if plain is not None:
+        return plain
+    if not isinstance(raw_spacing, str):
+        return None
+    text = raw_spacing.strip()
+    if not text:
+        return None
+    normalized = (
+        text.replace("\u2032", "'")
+        .replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u2033", '"')
+        .replace("\u201d", '"')
+        .replace("\u201c", '"')
+        .replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2212", "-")
+    )
+    m_ft_in = _IMPERIAL_FT_IN_RE.match(normalized)
+    if m_ft_in:
+        feet = float(m_ft_in.group(1))
+        inches = float(m_ft_in.group(2)) if m_ft_in.group(2) is not None else 0.0
+        meters = feet * _FT_TO_M + inches * _IN_TO_M
+        return meters if math.isfinite(meters) else None
+    m_in = _IMPERIAL_IN_ONLY_RE.match(normalized)
+    if m_in:
+        meters = float(m_in.group(1)) * _IN_TO_M
+        return meters if math.isfinite(meters) else None
+    m_metric = _METRIC_RE.match(normalized)
+    if m_metric:
+        num = float(m_metric.group(1))
+        unit = m_metric.group(2).lower()
+        factor = 0.001 if unit == "mm" else (0.01 if unit == "cm" else 1.0)
+        meters = num * factor
+        return meters if math.isfinite(meters) else None
+    return None
+
+
 def _resolve_bar_spec(raw_dia: Any, raw_spacing: Any, warnings: list[str]) -> tuple[int, float] | None:
     """Validate and resolve a (diameter, spacing) pair; returns None when omitted or invalid."""
     dia, dia_ok = _resolve_bar_dia(raw_dia, warnings)
-    spacing = _to_finite_float(raw_spacing)
+    spacing = _parse_spacing_m(raw_spacing)
     spacing_ok = spacing is not None and spacing >= 0.0
 
     if not dia_ok or not spacing_ok:
@@ -467,12 +513,12 @@ def _calc_slab(
         if main_spec is not None:
             main_dia, main_sp = main_spec
             d_main = main_dia / 1000.0
-            main_cnt = (math.floor(ly / main_sp) + 1) * qty
+            main_cnt = (math.floor(ly / main_sp + 1e-9) + 1) * qty
             main_cut = max(0.0, lx - cover_m) + ld_factor * d_main
             entries.append(_make_bbs_entry("main", main_dia, main_cnt, main_cut, ld_factor))
         if dist_spec is not None:
             dist_dia, dist_sp = dist_spec
-            dist_cnt = (math.floor(lx / dist_sp) + 1) * qty
+            dist_cnt = (math.floor(lx / dist_sp + 1e-9) + 1) * qty
             dist_cut = max(0.0, ly - 2.0 * cover_m)
             entries.append(_make_bbs_entry("dist", dist_dia, dist_cnt, dist_cut, ld_factor))
         return net_wet_m3, entries
@@ -487,7 +533,7 @@ def _calc_slab(
         main_dia, main_sp = main_spec
         d_main = main_dia / 1000.0
         h_crank = max(0.0, t_m - 2.0 * cover_m - d_main)
-        main_cnt = (math.floor(long_span / main_sp) + 1) * qty
+        main_cnt = (math.floor(long_span / main_sp + 1e-9) + 1) * qty
         main_cut = (
             max(0.0, short_span - 2.0 * cover_m)
             + hook_add
@@ -501,12 +547,12 @@ def _calc_slab(
         top_spec = _resolve_bar_spec(member.top_extra_dia_mm, member.top_extra_spacing_m, warnings)
         if top_spec is not None:
             top_dia, top_sp = top_spec
-            top_main_cnt = top_sides * (math.floor(long_span / top_sp) + 1) * qty
+            top_main_cnt = top_sides * (math.floor(long_span / top_sp + 1e-9) + 1) * qty
             entries.append(
                 _make_bbs_entry("top_extra_main", top_dia, top_main_cnt, short_span / 4.0, ld_factor)
             )
             if subtype == "two_way":
-                top_dist_cnt = top_sides * (math.floor(short_span / top_sp) + 1) * qty
+                top_dist_cnt = top_sides * (math.floor(short_span / top_sp + 1e-9) + 1) * qty
                 entries.append(
                     _make_bbs_entry("top_extra_dist", top_dia, top_dist_cnt, long_span / 4.0, ld_factor)
                 )
@@ -514,7 +560,7 @@ def _calc_slab(
     if dist_spec is not None:
         dist_dia, dist_sp = dist_spec
         d_dist = dist_dia / 1000.0
-        dist_cnt = (math.floor(short_span / dist_sp) + 1) * qty
+        dist_cnt = (math.floor(short_span / dist_sp + 1e-9) + 1) * qty
         if subtype == "two_way":
             h_crank_d = max(0.0, t_m - 2.0 * cover_m - d_dist)
             dist_cut = (
@@ -528,12 +574,13 @@ def _calc_slab(
         entries.append(_make_bbs_entry("dist", dist_dia, dist_cnt, dist_cut, ld_factor))
 
     if subtype == "sunk":
-        chair_dia = _resolve_bar_count_spec(1, member.chair_dia_mm, warnings)
         chair_rate = _to_finite_float(member.chair_rate_per_m2) or 0.0
-        if chair_dia is not None and chair_rate > 0.0:
-            chair_cnt = math.ceil(lx * ly * qty * chair_rate)
-            chair_cut = 2.0 * max(0.05, t_m - 2.0 * cover_m) + 0.35
-            entries.append(_make_bbs_entry("spacer_chair", chair_dia, chair_cnt, chair_cut, ld_factor))
+        if chair_rate > 0.0:
+            chair_dia = _resolve_bar_count_spec(1, member.chair_dia_mm, warnings)
+            if chair_dia is not None:
+                chair_cnt = math.ceil(lx * ly * qty * chair_rate)
+                chair_cut = 2.0 * max(0.05, t_m - 2.0 * cover_m) + 0.35
+                entries.append(_make_bbs_entry("spacer_chair", chair_dia, chair_cnt, chair_cut, ld_factor))
 
     return net_wet_m3, entries
 
@@ -560,7 +607,9 @@ def _calc_beam(
         _add_warning(warnings, "ZERO_NET_RIB_DEPTH")
     net_wet_m3 = w * net_depth * length * qty
 
-    cover_m = beam_cover_mm / 1000.0
+    cover_val = _to_finite_float(beam_cover_mm)
+    safe_cover_mm = max(0.0, cover_val) if cover_val is not None else 20.0
+    cover_m = safe_cover_mm / 1000.0
     entries: list[tuple[BbsLineItem, float, float]] = []
 
     for mark, bar_cnt, raw_dia in (
@@ -584,7 +633,7 @@ def _calc_beam(
         st_cut = 2.0 * (b_eff + d_eff) + 20.0 * d_st
         if legs == 4:
             st_cut += 2.0 * d_eff + 20.0 * d_st
-        st_cnt = (math.floor(length / st_sp) + 1) * qty
+        st_cnt = (math.floor(length / st_sp + 1e-9) + 1) * qty
         entries.append(_make_bbs_entry(f"stirrup_{legs}L", st_dia, st_cnt, st_cut, ld_factor))
 
     return net_wet_m3, entries
@@ -625,8 +674,8 @@ def _calc_column(
         )
 
     tie_dia, tie_dia_ok = _resolve_bar_dia(member.tie_dia_mm, warnings)
-    s_conf = _to_finite_float(member.tie_conf_spacing_m)
-    s_unconf = _to_finite_float(member.tie_unconf_spacing_m)
+    s_conf = _parse_spacing_m(member.tie_conf_spacing_m)
+    s_unconf = _parse_spacing_m(member.tie_unconf_spacing_m)
     if not tie_dia_ok or s_conf is None or s_conf < 0.0 or (s_unconf is not None and s_unconf < 0.0):
         _add_warning(warnings, "INVALID_SPACING_OR_DIA")
     elif tie_dia > 0 and s_conf <= 0.0:
@@ -640,11 +689,15 @@ def _calc_column(
 
         lo = max(b, depth, height / 6.0, 0.45)
         if height <= 2.0 * lo:
-            tie_count = math.floor(height / s_conf) + 1
+            tie_count = math.floor(height / s_conf + 1e-9) + 1
         else:
             h_unconf = height - 2.0 * lo
-            conf_ties = 2 * (math.floor(lo / s_conf) + 1)
-            unconf_ties = max(0, math.ceil(h_unconf / s_unconf) - 1) if s_unconf and s_unconf > 0.0 else 0
+            conf_ties = 2 * (math.floor(lo / s_conf + 1e-9) + 1)
+            if s_unconf is not None and s_unconf > 0.0:
+                unconf_ties = max(0, math.ceil(h_unconf / s_unconf) - 1)
+            else:
+                _add_warning(warnings, "INVALID_SPACING_OR_DIA")
+                unconf_ties = 0
             tie_count = conf_ties + unconf_ties
 
         entries.append(_make_bbs_entry("tie", tie_dia, tie_count * qty, tie_cut, ld_factor))
@@ -685,7 +738,7 @@ def _calc_footing(
     if x_spec is not None:
         dia_x, sp_x = x_spec
         d_x = dia_x / 1000.0
-        cnt_x = (math.floor(breadth / sp_x) + 1) * qty
+        cnt_x = (math.floor(breadth / sp_x + 1e-9) + 1) * qty
         cut_x = max(0.0, length - 2.0 * cover_m) + 2.0 * max(0.0, d_edge - 2.0 * cover_m) - 4.0 * d_x
         entries.append(_make_bbs_entry("bottom_mesh_x", dia_x, cnt_x, cut_x, ld_factor))
 
@@ -693,7 +746,7 @@ def _calc_footing(
     if y_spec is not None:
         dia_y, sp_y = y_spec
         d_y = dia_y / 1000.0
-        cnt_y = (math.floor(length / sp_y) + 1) * qty
+        cnt_y = (math.floor(length / sp_y + 1e-9) + 1) * qty
         cut_y = max(0.0, breadth - 2.0 * cover_m) + 2.0 * max(0.0, d_edge - 2.0 * cover_m) - 4.0 * d_y
         entries.append(_make_bbs_entry("bottom_mesh_y", dia_y, cnt_y, cut_y, ld_factor))
 
@@ -741,14 +794,14 @@ def _calc_staircase(
     main_spec = _resolve_bar_spec(member.main_bar_dia_mm, member.main_spacing_m, warnings)
     if main_spec is not None:
         main_dia, main_sp = main_spec
-        cnt_m = (math.floor(width / main_sp) + 1) * qty
+        cnt_m = (math.floor(width / main_sp + 1e-9) + 1) * qty
         cut_m = slope_len + 2.0 * ld_factor * (main_dia / 1000.0)
         entries.append(_make_bbs_entry("waist_main", main_dia, cnt_m, cut_m, ld_factor))
 
     dist_spec = _resolve_bar_spec(member.dist_bar_dia_mm, member.dist_spacing_m, warnings)
     if dist_spec is not None:
         dist_dia, dist_sp = dist_spec
-        cnt_d = (math.floor(slope_len / dist_sp) + 1) * qty
+        cnt_d = (math.floor(slope_len / dist_sp + 1e-9) + 1) * qty
         cut_d = max(0.0, width - 2.0 * cover_m)
         entries.append(_make_bbs_entry("waist_dist", dist_dia, cnt_d, cut_d, ld_factor))
 
@@ -756,13 +809,13 @@ def _calc_staircase(
         land_spec = _resolve_bar_spec(member.landing_bar_dia_mm, member.landing_spacing_m, warnings)
         if land_spec is not None:
             land_dia, land_sp = land_spec
-            cnt_lm = (math.floor(width / land_sp) + 1) * n_landings * qty
+            cnt_lm = (math.floor(width / land_sp + 1e-9) + 1) * n_landings * qty
             cut_lm = max(0.0, landing_len - 2.0 * cover_m) + ld_factor * (land_dia / 1000.0)
             entries.append(_make_bbs_entry("landing_main", land_dia, cnt_lm, cut_lm, ld_factor))
         if dist_spec is not None:
             dist_dia, dist_sp = dist_spec
             eff_land = max(0.0, landing_len - 2.0 * cover_m)
-            cnt_ld = (math.floor(eff_land / dist_sp) + 1) * n_landings * qty
+            cnt_ld = (math.floor(eff_land / dist_sp + 1e-9) + 1) * n_landings * qty
             cut_ld = max(0.0, width - 2.0 * cover_m)
             entries.append(_make_bbs_entry("landing_dist", dist_dia, cnt_ld, cut_ld, ld_factor))
 
@@ -791,7 +844,7 @@ def _calc_shear_wall(
     vert_spec = _resolve_bar_spec(member.vert_bar_dia_mm, member.vert_spacing_m, warnings)
     if vert_spec is not None:
         v_dia, v_sp = vert_spec
-        cnt_v = 2 * (math.floor(length / v_sp) + 1) * qty
+        cnt_v = 2 * (math.floor(length / v_sp + 1e-9) + 1) * qty
         cut_v = height + ld_factor * (v_dia / 1000.0)
         entries.append(_make_bbs_entry("curtain_vert", v_dia, cnt_v, cut_v, ld_factor))
 
@@ -799,7 +852,7 @@ def _calc_shear_wall(
     if horiz_spec is not None:
         h_dia, h_sp = horiz_spec
         d_h = h_dia / 1000.0
-        cnt_h = 2 * (math.floor(height / h_sp) + 1) * qty
+        cnt_h = 2 * (math.floor(height / h_sp + 1e-9) + 1) * qty
         cut_h = max(0.0, length - 2.0 * cover_m) + 2.0 * max(0.0, thick - 2.0 * cover_m) - 4.0 * d_h
         entries.append(_make_bbs_entry("curtain_horiz", h_dia, cnt_h, cut_h, ld_factor))
 
@@ -814,7 +867,7 @@ def _calc_shear_wall(
         be_tie_spec = _resolve_bar_spec(member.boundary_tie_dia_mm, member.boundary_tie_spacing_m, warnings)
         if be_tie_spec is not None:
             bt_dia, bt_sp = be_tie_spec
-            cnt_bt = 2 * (math.floor(height / bt_sp) + 1) * qty
+            cnt_bt = 2 * (math.floor(height / bt_sp + 1e-9) + 1) * qty
             be_w_eff = max(0.0, l_be - 2.0 * cover_m)
             be_t_eff = max(0.0, thick - 2.0 * cover_m)
             cut_bt = 2.0 * (be_w_eff + be_t_eff) + 20.0 * (bt_dia / 1000.0)
@@ -910,8 +963,8 @@ def calculate_project_boq(members: list[MemberInput], mix_config: MixConfig) -> 
 
     for member in members:
         m_warnings: list[str] = []
-        c_grade = (member.concrete_grade or mix_config.concrete_grade or "").strip().upper()
-        s_grade = member.steel_grade or mix_config.steel_grade
+        c_grade = ((member.concrete_grade or "").strip() or (mix_config.concrete_grade or "").strip()).upper()
+        s_grade = (member.steel_grade or "").strip() or (mix_config.steel_grade or "").strip() or None
         if c_grade == "M15":
             _add_warning(m_warnings, "PCC_ONLY_M15_IN_RCC")
 

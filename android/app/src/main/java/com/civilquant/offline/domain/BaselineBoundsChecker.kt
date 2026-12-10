@@ -9,7 +9,6 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.sqrt
 
 data class RawStage3Row(
@@ -124,8 +123,12 @@ object BaselineBoundsChecker {
     private val PLAIN_NUM_RE = Regex("""^\s*([+-]?\d+(?:\.\d+)?)\s*$""")
     private val MULTI_DIM_SPLIT_RE = Regex("""\s*(?:\u00d7|[xX*])\s*""")
 
+    private val COUNT_DIA_RE = Regex(
+        """(\d+)\s*[-xX\u00d7]\s*(\d+(?:\.\d+)?)\s*mm(?:\s+(top|bot|bottom|extra|starters?))?""",
+        RegexOption.IGNORE_CASE,
+    )
     private val SPACING_SPEC_RE = Regex(
-        """(?:(\d+)\s*L\b\s*)?(?:\d+\s*[- ]?curtain\s*)?(\d+(?:\.\d+)?)\s*mm\s*@\s*(\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?)\s*)?(mm|cm|m|"|in)?""",
+        """(?:(\d+)\s*L\b[\s-]*)?(?:\d+\s*[- ]?curtains?\s*)?(\d+(?:\.\d+)?)\s*mm\s*@\s*(\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?)\s*)?(mm|cm|m|"|in)?""",
         RegexOption.IGNORE_CASE,
     )
     private val FY_RE = Regex("""(\d{3,4})""")
@@ -141,8 +144,15 @@ object BaselineBoundsChecker {
         0.01,
     )
 
+    private data class CountDiaSpec(
+        val count: Int,
+        val diaMm: Double,
+        val role: String,
+    )
+
     private data class SpacingSpec(
         val legs: Int,
+        val hasLegs: Boolean,
         val diaMm: Double,
         val s1M: Double,
         val s2M: Double,
@@ -242,12 +252,42 @@ object BaselineBoundsChecker {
         return parsed
     }
 
+    private fun parseSpacingMeters(raw: Any?): Double? {
+        val plain = safeDouble(raw)
+        if (plain != null) return plain
+        if (raw !is String) return null
+        val text = normalizeText(raw)
+        if (text.isEmpty()) return null
+        FT_IN_RE.matchEntire(text)?.let { m ->
+            val feet = m.groupValues[1].toDouble()
+            val inches = m.groupValues[2].takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
+            val meters = feet * FOOT_TO_M + inches * INCH_TO_M
+            return if (meters.isFinite()) meters else null
+        }
+        IN_ONLY_RE.matchEntire(text)?.let { m ->
+            val meters = m.groupValues[1].toDouble() * INCH_TO_M
+            return if (meters.isFinite()) meters else null
+        }
+        METRIC_DIM_RE.matchEntire(text)?.let { m ->
+            val num = m.groupValues[1].toDouble()
+            val unit = m.groupValues[2].lowercase()
+            val scale = when (unit) {
+                "mm" -> 0.001
+                "cm" -> 0.01
+                else -> 1.0
+            }
+            val meters = num * scale
+            return if (meters.isFinite()) meters else null
+        }
+        return null
+    }
+
     private fun parsePlanCount(raw: Any?): Int {
         if (raw == null || raw is Boolean) return 0
         if (raw is String && raw.trim().isEmpty()) return 1
         val v = safeDouble(raw)
         if (v == null || v <= 0.0) return 0
-        val rounded = round(v)
+        val rounded = roundDecimals(v, 0)
         return if (abs(v - rounded) < 1e-6) rounded.toInt() else floor(v).toInt()
     }
 
@@ -261,23 +301,48 @@ object BaselineBoundsChecker {
     private fun circleAreaMm2(diaMm: Double): Double =
         if (diaMm > 0.0) PI * (diaMm / 2.0).pow(2) else 0.0
 
-    private fun parseSpacingSpec(raw: String): SpacingSpec? {
-        if (raw.isEmpty()) return null
+    private fun parseCountDiaSpecs(raw: String): List<CountDiaSpec> {
+        if (raw.isEmpty()) return emptyList()
         val text = normalizeText(raw)
-        val m = SPACING_SPEC_RE.find(text) ?: return null
-        val legs = m.groupValues[1].takeIf { it.isNotEmpty() }?.toInt() ?: 2
-        val diaMm = m.groupValues[2].toDouble()
-        val rawS1 = m.groupValues[3].toDouble()
-        val rawS2 = m.groupValues[4].takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
-        val unit = m.groupValues[5].ifEmpty { "mm" }.lowercase()
-        val scale = when (unit) {
-            "mm" -> 0.001
-            "cm" -> 0.01
-            "\"", "in" -> INCH_TO_M
-            else -> 1.0
+        val specs = mutableListOf<CountDiaSpec>()
+        for (m in COUNT_DIA_RE.findAll(text)) {
+            val cnt = m.groupValues[1].toInt()
+            val dia = m.groupValues[2].toDouble()
+            val roleRaw = m.groupValues[3].trim().lowercase()
+            val role = when {
+                roleRaw == "bottom" -> "bot"
+                roleRaw.startsWith("starter") -> "starter"
+                else -> roleRaw
+            }
+            specs.add(CountDiaSpec(cnt, dia, role))
         }
-        return SpacingSpec(legs, diaMm, rawS1 * scale, rawS2 * scale)
+        return specs
     }
+
+    private fun parseSpacingSpecs(raw: String): List<SpacingSpec> {
+        if (raw.isEmpty()) return emptyList()
+        val text = normalizeText(raw)
+        val specs = mutableListOf<SpacingSpec>()
+        for (m in SPACING_SPEC_RE.findAll(text)) {
+            val hasLegs = m.groupValues[1].isNotEmpty()
+            val legs = if (hasLegs) m.groupValues[1].toInt() else 2
+            val diaMm = m.groupValues[2].toDouble()
+            val rawS1 = m.groupValues[3].toDouble()
+            val rawS2 = m.groupValues[4].takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
+            val unit = m.groupValues[5].ifEmpty { "mm" }.lowercase()
+            val scale = when (unit) {
+                "mm" -> 0.001
+                "cm" -> 0.01
+                "\"", "in" -> INCH_TO_M
+                else -> 1.0
+            }
+            specs.add(SpacingSpec(legs, hasLegs, diaMm, rawS1 * scale, rawS2 * scale))
+        }
+        return specs
+    }
+
+    private fun parseSpacingSpec(raw: String): SpacingSpec? =
+        parseSpacingSpecs(raw).firstOrNull()
 
     private fun parseRawDimTriplet(row: RawStage3Row): Triple<Double, Double, Double> {
         val w = independentParseDimM(row.width)
@@ -516,6 +581,14 @@ object BaselineBoundsChecker {
         }
     }
 
+    private fun isDiaSpacingSwapped(dia: Double?, sp: Double?): Boolean {
+        if (dia == null || sp == null || dia < 50.0) return false
+        return (sp > 0.0 && sp <= 0.032) || (sp in 6.0..32.0)
+    }
+
+    private fun formatCompact(v: Double): String =
+        if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
+
     private fun checkStirrupOrTieSpacingSanity(
         member: MemberInput,
         row: RawStage3Row?,
@@ -524,20 +597,9 @@ object BaselineBoundsChecker {
         val mType = member.memberType.trim().lowercase()
         when (mType) {
             "beam" -> {
-                val sp = safeDouble(member.stirrupSpacingM)
+                val sp = parseSpacingMeters(member.stirrupSpacingM)
                 val dia = safeDouble(member.stirrupDiaMm)
-                if (sp != null && sp >= 10.0) {
-                    violations.add(
-                        BoundsViolation(
-                            code = "STIRRUP_SPACING_UNIT_ERROR",
-                            memberId = member.id,
-                            message = "Beam stirrup spacing $sp m appears to be in mm.",
-                            actual = sp,
-                            expected = "< 1.0 m",
-                            patchableRule = "mm_in_stirrup_swap",
-                        ),
-                    )
-                } else if (dia != null && sp != null && dia >= 50.0 && sp > 0.0 && sp <= 0.032) {
+                if (isDiaSpacingSwapped(dia, sp)) {
                     violations.add(
                         BoundsViolation(
                             code = "STIRRUP_DIA_SPACING_SWAPPED",
@@ -548,24 +610,24 @@ object BaselineBoundsChecker {
                             patchableRule = "mm_in_stirrup_swap",
                         ),
                     )
-                }
-            }
-            "column" -> {
-                val sConf = safeDouble(member.tieConfSpacingM)
-                val sUnconf = safeDouble(member.tieUnconfSpacingM)
-                val dia = safeDouble(member.tieDiaMm)
-                if ((sConf != null && sConf >= 10.0) || (sUnconf != null && sUnconf >= 10.0)) {
+                } else if (sp != null && sp >= 10.0) {
                     violations.add(
                         BoundsViolation(
-                            code = "TIE_SPACING_UNIT_ERROR",
+                            code = "STIRRUP_SPACING_UNIT_ERROR",
                             memberId = member.id,
-                            message = "Column tie spacing >= 10 m appears to be in mm.",
-                            actual = "conf=$sConf, unconf=$sUnconf",
+                            message = "Beam stirrup spacing $sp m appears to be in mm.",
+                            actual = sp,
                             expected = "< 1.0 m",
                             patchableRule = "mm_in_stirrup_swap",
                         ),
                     )
-                } else if (dia != null && sConf != null && dia >= 50.0 && sConf > 0.0 && sConf <= 0.032) {
+                }
+            }
+            "column" -> {
+                val sConf = parseSpacingMeters(member.tieConfSpacingM)
+                val sUnconf = parseSpacingMeters(member.tieUnconfSpacingM)
+                val dia = safeDouble(member.tieDiaMm)
+                if (isDiaSpacingSwapped(dia, sConf)) {
                     violations.add(
                         BoundsViolation(
                             code = "TIE_DIA_SPACING_SWAPPED",
@@ -577,10 +639,34 @@ object BaselineBoundsChecker {
                         ),
                     )
                 }
+                if ((sConf != null && sConf >= 10.0) || (sUnconf != null && sUnconf >= 10.0)) {
+                    violations.add(
+                        BoundsViolation(
+                            code = "TIE_SPACING_UNIT_ERROR",
+                            memberId = member.id,
+                            message = "Column tie spacing >= 10 m appears to be in mm.",
+                            actual = "conf=$sConf, unconf=$sUnconf",
+                            expected = "< 1.0 m",
+                            patchableRule = "mm_in_stirrup_swap",
+                        ),
+                    )
+                }
             }
             "shear_wall" -> {
-                val btSp = safeDouble(member.boundaryTieSpacingM)
-                if (btSp != null && btSp >= 10.0) {
+                val btSp = parseSpacingMeters(member.boundaryTieSpacingM)
+                val btDia = safeDouble(member.boundaryTieDiaMm)
+                if (isDiaSpacingSwapped(btDia, btSp)) {
+                    violations.add(
+                        BoundsViolation(
+                            code = "BOUNDARY_TIE_DIA_SPACING_SWAPPED",
+                            memberId = member.id,
+                            message = "Shear wall boundary tie dia ($btDia) and spacing ($btSp) appear swapped.",
+                            actual = "dia=$btDia, sp=$btSp",
+                            expected = "dia in mm <= 32, spacing in m",
+                            patchableRule = "mm_in_stirrup_swap",
+                        ),
+                    )
+                } else if (btSp != null && btSp >= 10.0) {
                     violations.add(
                         BoundsViolation(
                             code = "BOUNDARY_TIE_SPACING_UNIT_ERROR",
@@ -597,20 +683,467 @@ object BaselineBoundsChecker {
 
         if (row != null && row.stirrupOrTieSpec.isNotEmpty()) {
             val parsedSpec = parseSpacingSpec(row.stirrupOrTieSpec)
-            if (parsedSpec != null && mType == "beam") {
+            if (parsedSpec != null && parsedSpec.s1M > 0.0) {
                 val rawS1M = parsedSpec.s1M
-                val sp = safeDouble(member.stirrupSpacingM) ?: 0.0
-                if (rawS1M > 0.0 && sp > 0.0 && abs(sp / rawS1M - 1000.0) < 10.0) {
-                    if (violations.none { it.memberId == member.id && it.patchableRule == "mm_in_stirrup_swap" }) {
-                        violations.add(
-                            BoundsViolation(
-                                code = "STIRRUP_SPACING_UNIT_ERROR",
-                                memberId = member.id,
-                                message = "Stirrup spacing ${sp}m is 1000x raw spec ${rawS1M}m.",
-                                actual = sp,
-                                expected = rawS1M,
-                                patchableRule = "mm_in_stirrup_swap",
-                            ),
+                when (mType) {
+                    "beam" -> {
+                        val sp = parseSpacingMeters(member.stirrupSpacingM) ?: 0.0
+                        if (sp > 0.0 && abs(sp / rawS1M - 1000.0) < 10.0) {
+                            if (violations.none { it.memberId == member.id && it.patchableRule == "mm_in_stirrup_swap" }) {
+                                violations.add(
+                                    BoundsViolation(
+                                        code = "STIRRUP_SPACING_UNIT_ERROR",
+                                        memberId = member.id,
+                                        message = "Stirrup spacing ${sp}m is 1000x raw spec ${rawS1M}m.",
+                                        actual = sp,
+                                        expected = rawS1M,
+                                        patchableRule = "mm_in_stirrup_swap",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    "column" -> {
+                        val sConf = parseSpacingMeters(member.tieConfSpacingM) ?: 0.0
+                        if (sConf > 0.0 && abs(sConf / rawS1M - 1000.0) < 10.0) {
+                            if (violations.none { it.memberId == member.id && it.patchableRule == "mm_in_stirrup_swap" }) {
+                                violations.add(
+                                    BoundsViolation(
+                                        code = "TIE_SPACING_UNIT_ERROR",
+                                        memberId = member.id,
+                                        message = "Column tie spacing ${sConf}m is 1000x raw spec ${rawS1M}m.",
+                                        actual = sConf,
+                                        expected = rawS1M,
+                                        patchableRule = "mm_in_stirrup_swap",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    "shear_wall" -> {
+                        val btSp = parseSpacingMeters(member.boundaryTieSpacingM) ?: 0.0
+                        if (btSp > 0.0 && abs(btSp / rawS1M - 1000.0) < 10.0) {
+                            if (violations.none { it.memberId == member.id && it.patchableRule == "mm_in_stirrup_swap" }) {
+                                violations.add(
+                                    BoundsViolation(
+                                        code = "BOUNDARY_TIE_SPACING_UNIT_ERROR",
+                                        memberId = member.id,
+                                        message = "Boundary tie spacing ${btSp}m is 1000x raw spec ${rawS1M}m.",
+                                        actual = btSp,
+                                        expected = rawS1M,
+                                        patchableRule = "mm_in_stirrup_swap",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkCountDiaMatch(
+        memberId: String,
+        label: String,
+        expectedCnt: Int,
+        expectedDia: Double,
+        actualCnt: Int,
+        actualDia: Double,
+        violations: MutableList<BoundsViolation>,
+    ) {
+        if (actualCnt != expectedCnt || abs(actualDia - expectedDia) > 1e-6) {
+            violations.add(
+                BoundsViolation(
+                    code = "RAW_REBAR_MISMATCH",
+                    memberId = memberId,
+                    message = "$label rebar ($actualCnt-${formatCompact(actualDia)}mm) disagrees with Stage 3 spec ($expectedCnt-${formatCompact(expectedDia)}mm).",
+                    actual = "$actualCnt-${formatCompact(actualDia)}mm",
+                    expected = "$expectedCnt-${formatCompact(expectedDia)}mm",
+                ),
+            )
+        }
+    }
+
+    private fun checkSpacingSpecMatch(
+        memberId: String,
+        label: String,
+        rawSpec: SpacingSpec,
+        actualDia: Double,
+        actualS1M: Double,
+        violations: MutableList<BoundsViolation>,
+        actualLegs: Int? = null,
+        actualS2M: Double? = null,
+        skipDiaSpacingOnSwap: Boolean = false,
+    ) {
+        if (rawSpec.hasLegs && actualLegs != null && actualLegs != rawSpec.legs) {
+            violations.add(
+                BoundsViolation(
+                    code = "RAW_REBAR_MISMATCH",
+                    memberId = memberId,
+                    message = "$label legs (${actualLegs}L) disagrees with Stage 3 spec (${rawSpec.legs}L).",
+                    actual = "${actualLegs}L",
+                    expected = "${rawSpec.legs}L",
+                ),
+            )
+        }
+        if (skipDiaSpacingOnSwap) return
+        val diaDiff = abs(actualDia - rawSpec.diaMm) > 1e-6
+        val s1Diff = rawSpec.s1M > 0.0 && abs(actualS1M - rawSpec.s1M) > 1e-4
+        val s2Diff = rawSpec.s2M > 0.0 && actualS2M != null && abs(actualS2M - rawSpec.s2M) > 1e-4
+        if (diaDiff || s1Diff || s2Diff) {
+            val expStr = "${formatCompact(rawSpec.diaMm)}mm @ ${formatCompact(rawSpec.s1M)}m" +
+                if (rawSpec.s2M > 0.0) "/${formatCompact(rawSpec.s2M)}m" else ""
+            val actStr = "${formatCompact(actualDia)}mm @ ${formatCompact(actualS1M)}m" +
+                if (rawSpec.s2M > 0.0 && actualS2M != null) "/${formatCompact(actualS2M)}m" else ""
+            violations.add(
+                BoundsViolation(
+                    code = "RAW_REBAR_MISMATCH",
+                    memberId = memberId,
+                    message = "$label ($actStr) disagrees with Stage 3 spec ($expStr).",
+                    actual = actStr,
+                    expected = expStr,
+                ),
+            )
+        }
+    }
+
+    private fun checkRawRebarSpecs(
+        member: MemberInput,
+        row: RawStage3Row?,
+        violations: MutableList<BoundsViolation>,
+    ) {
+        if (row == null) return
+        val mType = member.memberType.trim().lowercase()
+        val hasSwapRule = violations.any { it.memberId == member.id && it.patchableRule == "mm_in_stirrup_swap" }
+
+        val mainRaw = row.mainRebarSpec.trim()
+        val distRaw = row.distOrSecRebarSpec.trim()
+        val stirrupRaw = row.stirrupOrTieSpec.trim()
+
+        when (mType) {
+            "beam" -> {
+                if (mainRaw.isNotEmpty()) {
+                    val tokens = parseCountDiaSpecs(mainRaw)
+                    val tagged = tokens.filter { it.role in setOf("top", "bot", "extra") }
+                    if (tagged.isNotEmpty()) {
+                        val groups = listOf(
+                            Triple("top", member.topBarCount, member.topBarDiaMm),
+                            Triple("bot", member.bottomBarCount, member.bottomBarDiaMm),
+                            Triple("extra", member.extraBarCount, member.extraBarDiaMm),
+                        )
+                        for ((role, actCnt, rawDia) in groups) {
+                            val roleTokens = tagged.filter { it.role == role }
+                            if (roleTokens.size == 1) {
+                                checkCountDiaMatch(
+                                    member.id,
+                                    "beam.$role",
+                                    roleTokens[0].count,
+                                    roleTokens[0].diaMm,
+                                    actCnt,
+                                    safeDouble(rawDia) ?: 0.0,
+                                    violations,
+                                )
+                            }
+                        }
+                    } else if (tokens.size == 1) {
+                        val totCnt = member.topBarCount + member.bottomBarCount + member.extraBarCount
+                        val firstDia = safeDouble(member.bottomBarDiaMm)
+                            ?: safeDouble(member.topBarDiaMm)
+                            ?: safeDouble(member.extraBarDiaMm)
+                            ?: 0.0
+                        checkCountDiaMatch(
+                            member.id,
+                            "beam.main",
+                            tokens[0].count,
+                            tokens[0].diaMm,
+                            totCnt,
+                            firstDia,
+                            violations,
+                        )
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    val distTokens = parseCountDiaSpecs(distRaw)
+                    if (distTokens.size == 1) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "beam.extra",
+                            distTokens[0].count,
+                            distTokens[0].diaMm,
+                            member.extraBarCount,
+                            safeDouble(member.extraBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (stirrupRaw.isNotEmpty()) {
+                    parseSpacingSpec(stirrupRaw)?.let { spSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "beam.stirrup",
+                            spSpec,
+                            safeDouble(member.stirrupDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.stirrupSpacingM) ?: 0.0,
+                            violations,
+                            actualLegs = member.stirrupLegs,
+                            skipDiaSpacingOnSwap = hasSwapRule,
+                        )
+                    }
+                }
+            }
+            "column" -> {
+                if (mainRaw.isNotEmpty()) {
+                    val tokens = parseCountDiaSpecs(mainRaw)
+                    if (tokens.size == 1) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "column.primary",
+                            tokens[0].count,
+                            tokens[0].diaMm,
+                            member.primaryBarCount,
+                            safeDouble(member.primaryBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    } else if (tokens.size >= 2) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "column.primary",
+                            tokens[0].count,
+                            tokens[0].diaMm,
+                            member.primaryBarCount,
+                            safeDouble(member.primaryBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                        checkCountDiaMatch(
+                            member.id,
+                            "column.secondary",
+                            tokens[1].count,
+                            tokens[1].diaMm,
+                            member.secondaryBarCount,
+                            safeDouble(member.secondaryBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    val distTokens = parseCountDiaSpecs(distRaw)
+                    if (distTokens.size == 1) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "column.secondary",
+                            distTokens[0].count,
+                            distTokens[0].diaMm,
+                            member.secondaryBarCount,
+                            safeDouble(member.secondaryBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (stirrupRaw.isNotEmpty()) {
+                    parseSpacingSpec(stirrupRaw)?.let { spSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "column.tie",
+                            spSpec,
+                            safeDouble(member.tieDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.tieConfSpacingM) ?: 0.0,
+                            violations,
+                            actualS2M = parseSpacingMeters(member.tieUnconfSpacingM) ?: 0.0,
+                            skipDiaSpacingOnSwap = hasSwapRule,
+                        )
+                    }
+                }
+            }
+            "slab" -> {
+                val bothWays = "both ways" in mainRaw.lowercase()
+                if (mainRaw.isNotEmpty()) {
+                    parseSpacingSpec(mainRaw)?.let { spSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "slab.main",
+                            spSpec,
+                            safeDouble(member.mainBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.mainSpacingM) ?: 0.0,
+                            violations,
+                        )
+                        if (bothWays && distRaw.isEmpty()) {
+                            checkSpacingSpecMatch(
+                                member.id,
+                                "slab.dist",
+                                spSpec,
+                                safeDouble(member.distBarDiaMm) ?: 0.0,
+                                parseSpacingMeters(member.distSpacingM) ?: 0.0,
+                                violations,
+                            )
+                        }
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    parseSpacingSpec(distRaw)?.let { distSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "slab.dist",
+                            distSpec,
+                            safeDouble(member.distBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.distSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+            }
+            "footing" -> {
+                val bothWays = "both ways" in mainRaw.lowercase()
+                if (mainRaw.isNotEmpty()) {
+                    val specs = parseSpacingSpecs(mainRaw)
+                    if (specs.size == 1) {
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "footing.bar_x",
+                            specs[0],
+                            safeDouble(member.barXDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.barXSpacingM) ?: 0.0,
+                            violations,
+                        )
+                        if (bothWays) {
+                            checkSpacingSpecMatch(
+                                member.id,
+                                "footing.bar_y",
+                                specs[0],
+                                safeDouble(member.barYDiaMm) ?: 0.0,
+                                parseSpacingMeters(member.barYSpacingM) ?: 0.0,
+                                violations,
+                            )
+                        }
+                    } else if (specs.size >= 2) {
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "footing.bar_x",
+                            specs[0],
+                            safeDouble(member.barXDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.barXSpacingM) ?: 0.0,
+                            violations,
+                        )
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "footing.bar_y",
+                            specs[1],
+                            safeDouble(member.barYDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.barYSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    val starterTokens = parseCountDiaSpecs(distRaw)
+                    if (starterTokens.size == 1) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "footing.starters",
+                            starterTokens[0].count,
+                            starterTokens[0].diaMm,
+                            member.starterCount,
+                            safeDouble(member.starterDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    } else {
+                        parseSpacingSpec(distRaw)?.let { ySpec ->
+                            checkSpacingSpecMatch(
+                                member.id,
+                                "footing.bar_y",
+                                ySpec,
+                                safeDouble(member.barYDiaMm) ?: 0.0,
+                                parseSpacingMeters(member.barYSpacingM) ?: 0.0,
+                                violations,
+                            )
+                        }
+                    }
+                }
+            }
+            "staircase" -> {
+                if (mainRaw.isNotEmpty()) {
+                    parseSpacingSpec(mainRaw)?.let { spSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "staircase.main",
+                            spSpec,
+                            safeDouble(member.mainBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.mainSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    parseSpacingSpec(distRaw)?.let { distSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "staircase.dist",
+                            distSpec,
+                            safeDouble(member.distBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.distSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (stirrupRaw.isNotEmpty()) {
+                    parseSpacingSpec(stirrupRaw)?.let { landSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "staircase.landing",
+                            landSpec,
+                            safeDouble(member.landingBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.landingSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+            }
+            "shear_wall" -> {
+                if (mainRaw.isNotEmpty()) {
+                    parseSpacingSpec(mainRaw)?.let { vSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "shear_wall.vert",
+                            vSpec,
+                            safeDouble(member.vertBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.vertSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (distRaw.isNotEmpty()) {
+                    parseSpacingSpec(distRaw)?.let { hSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "shear_wall.horiz",
+                            hSpec,
+                            safeDouble(member.horizBarDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.horizSpacingM) ?: 0.0,
+                            violations,
+                        )
+                    }
+                }
+                if (stirrupRaw.isNotEmpty()) {
+                    val beTokens = parseCountDiaSpecs(stirrupRaw)
+                    if (beTokens.size == 1) {
+                        checkCountDiaMatch(
+                            member.id,
+                            "shear_wall.boundary_vert",
+                            beTokens[0].count,
+                            beTokens[0].diaMm,
+                            member.boundaryBarCount,
+                            safeDouble(member.boundaryBarDiaMm) ?: 0.0,
+                            violations,
+                        )
+                    }
+                    parseSpacingSpec(stirrupRaw)?.let { btSpec ->
+                        checkSpacingSpecMatch(
+                            member.id,
+                            "shear_wall.boundary_tie",
+                            btSpec,
+                            safeDouble(member.boundaryTieDiaMm) ?: 0.0,
+                            parseSpacingMeters(member.boundaryTieSpacingM) ?: 0.0,
+                            violations,
+                            skipDiaSpacingOnSwap = hasSwapRule,
                         )
                     }
                 }
@@ -620,6 +1153,7 @@ object BaselineBoundsChecker {
 
     private fun checkMemberSteelBounds(
         member: MemberInput,
+        row: RawStage3Row?,
         memberResult: MemberResult,
         dimMap: Map<String, Double>,
         vBase: Double,
@@ -628,7 +1162,7 @@ object BaselineBoundsChecker {
         minSteelPctOut: MutableMap<String, Double>,
     ) {
         val mType = member.memberType.trim().lowercase()
-        val sGrade = (member.steelGrade ?: mixConfig.steelGrade).ifEmpty { "Fe415" }.trim()
+        val sGrade = member.steelGrade?.trim()?.ifEmpty { null } ?: mixConfig.steelGrade.trim().ifEmpty { null } ?: "Fe415"
         val fy = parseFyMpa(sGrade)
 
         val bounds = INTENSITY_BOUNDS_KG_M3[mType]
@@ -692,10 +1226,11 @@ object BaselineBoundsChecker {
                 }
 
                 val lengthM = dimMap["length_m"] ?: 0.0
-                val stSp = safeDouble(member.stirrupSpacingM) ?: 0.0
+                val rawStSpec = if (row != null && row.stirrupOrTieSpec.isNotEmpty()) parseSpacingSpec(row.stirrupOrTieSpec) else null
+                val stSp = if (rawStSpec != null && rawStSpec.s1M > 0.0) rawStSpec.s1M else (parseSpacingMeters(member.stirrupSpacingM) ?: 0.0)
                 val qty = max(1, (safeDouble(member.qty) ?: 1.0).toInt())
                 if (lengthM > 0.0 && stSp > 0.0 && stSp < 10.0) {
-                    val expStCnt = (floor(lengthM / stSp).toInt() + 1) * qty
+                    val expStCnt = (floor(lengthM / stSp + 1e-9).toInt() + 1) * qty
                     for (line in memberResult.bbsLines) {
                         if (line.mark.startsWith("stirrup_") && abs(line.count - expStCnt) > qty) {
                             violations.add(
@@ -746,16 +1281,17 @@ object BaselineBoundsChecker {
                     }
                 }
 
-                val sConf = safeDouble(member.tieConfSpacingM) ?: 0.0
-                val sUnconf = safeDouble(member.tieUnconfSpacingM) ?: 0.0
+                val rawTieSpec = if (row != null && row.stirrupOrTieSpec.isNotEmpty()) parseSpacingSpec(row.stirrupOrTieSpec) else null
+                val sConf = if (rawTieSpec != null && rawTieSpec.s1M > 0.0) rawTieSpec.s1M else (parseSpacingMeters(member.tieConfSpacingM) ?: 0.0)
+                val sUnconf = if (rawTieSpec != null && rawTieSpec.s2M > 0.0) rawTieSpec.s2M else (parseSpacingMeters(member.tieUnconfSpacingM) ?: 0.0)
                 val qty = max(1, (safeDouble(member.qty) ?: 1.0).toInt())
                 if (hM > 0.0 && sConf > 0.0 && sConf < 10.0) {
                     val lo = maxOf(bM, dM, hM / 6.0, 0.45)
                     val expTies = if (hM <= 2.0 * lo) {
-                        (floor(hM / sConf).toInt() + 1) * qty
+                        (floor(hM / sConf + 1e-9).toInt() + 1) * qty
                     } else {
                         val hUnconf = hM - 2.0 * lo
-                        val confT = 2 * (floor(lo / sConf).toInt() + 1)
+                        val confT = 2 * (floor(lo / sConf + 1e-9).toInt() + 1)
                         val unconfT = if (sUnconf > 0.0 && sUnconf < 10.0) {
                             max(0, ceil(hUnconf / sUnconf).toInt() - 1)
                         } else {
@@ -786,9 +1322,9 @@ object BaselineBoundsChecker {
                 if (lM > 0.0 && bM > 0.0 && dEdgeM > 0.0) {
                     val meanDMm = if (vBase > 0.0) ((vBase / qty) / (lM * bM)) * 1000.0 else dEdgeM * 1000.0
                     val bxDia = safeDouble(member.barXDiaMm) ?: 0.0
-                    val bxSp = safeDouble(member.barXSpacingM) ?: 0.0
+                    val bxSp = parseSpacingMeters(member.barXSpacingM) ?: 0.0
                     if (bxDia > 0.0 && bxSp > 0.0) {
-                        val cntX = floor(bM / bxSp).toInt() + 1
+                        val cntX = floor(bM / bxSp + 1e-9).toInt() + 1
                         val pctX = (cntX * circleAreaMm2(bxDia) / (bM * 1000.0 * meanDMm)) * 100.0
                         if (pctX < 0.12 - 1e-6) {
                             violations.add(
@@ -803,9 +1339,9 @@ object BaselineBoundsChecker {
                         }
                     }
                     val byDia = safeDouble(member.barYDiaMm) ?: 0.0
-                    val bySp = safeDouble(member.barYSpacingM) ?: 0.0
+                    val bySp = parseSpacingMeters(member.barYSpacingM) ?: 0.0
                     if (byDia > 0.0 && bySp > 0.0) {
-                        val cntY = floor(lM / bySp).toInt() + 1
+                        val cntY = floor(lM / bySp + 1e-9).toInt() + 1
                         val pctY = (cntY * circleAreaMm2(byDia) / (lM * 1000.0 * meanDMm)) * 100.0
                         if (pctY < 0.12 - 1e-6) {
                             violations.add(
@@ -825,7 +1361,7 @@ object BaselineBoundsChecker {
                 val tMm = (dimMap["thickness_m"] ?: 0.0) * 1000.0
                 if (tMm > 0.0) {
                     val vDia = safeDouble(member.vertBarDiaMm) ?: 0.0
-                    val vSpMm = (safeDouble(member.vertSpacingM) ?: 0.0) * 1000.0
+                    val vSpMm = (parseSpacingMeters(member.vertSpacingM) ?: 0.0) * 1000.0
                     if (vDia > 0.0 && vSpMm > 0.0) {
                         val vPct = (2.0 * circleAreaMm2(vDia) / (vSpMm * tMm)) * 100.0
                         if (vPct < 0.25 - 1e-6) {
@@ -841,7 +1377,7 @@ object BaselineBoundsChecker {
                         }
                     }
                     val hDia = safeDouble(member.horizBarDiaMm) ?: 0.0
-                    val hSpMm = (safeDouble(member.horizSpacingM) ?: 0.0) * 1000.0
+                    val hSpMm = (parseSpacingMeters(member.horizSpacingM) ?: 0.0) * 1000.0
                     if (hDia > 0.0 && hSpMm > 0.0) {
                         val hPct = (2.0 * circleAreaMm2(hDia) / (hSpMm * tMm)) * 100.0
                         if (hPct < 0.25 - 1e-6) {
@@ -1010,7 +1546,34 @@ object BaselineBoundsChecker {
         val baselineVolumes = linkedMapOf<String, Double>()
         val minSteelPctOut = linkedMapOf<String, Double>()
 
-        val rowsByMark = rawRows.associateBy { it.mark }
+        val rowsByMark = linkedMapOf<String, RawStage3Row>()
+        for (row in rawRows) {
+            if (row.mark in rowsByMark) {
+                violations.add(
+                    BoundsViolation(
+                        code = "DUPLICATE_RAW_ROW_MARK",
+                        memberId = row.mark,
+                        message = "Duplicate Stage 3 raw row mark '${row.mark}'.",
+                    ),
+                )
+            } else {
+                rowsByMark[row.mark] = row
+            }
+        }
+
+        val memberIds = members.map { it.id }.toSet()
+        for (row in rawRows) {
+            if (row.mark !in memberIds) {
+                violations.add(
+                    BoundsViolation(
+                        code = "UNMATCHED_RAW_ROW",
+                        memberId = row.mark,
+                        message = "Stage 3 raw row '${row.mark}' (${row.rowId}) has no matching member in BoQ input.",
+                    ),
+                )
+            }
+        }
+
         val resultsById = boqResult.members.associateBy { it.id }
 
         val mixGrade = mixConfig.concreteGrade.trim().uppercase()
@@ -1026,7 +1589,18 @@ object BaselineBoundsChecker {
             )
         }
 
+        val seenMemberIds = hashSetOf<String>()
         for (member in members) {
+            if (!seenMemberIds.add(member.id)) {
+                violations.add(
+                    BoundsViolation(
+                        code = "DUPLICATE_MEMBER_ID",
+                        memberId = member.id,
+                        message = "Duplicate member id '${member.id}' in members.",
+                    ),
+                )
+            }
+
             val row = rowsByMark[member.id]
             val mRes = resultsById[member.id]
             if (mRes == null) {
@@ -1040,7 +1614,7 @@ object BaselineBoundsChecker {
                 continue
             }
 
-            val mGrade = (member.concreteGrade ?: mixGrade).trim().uppercase()
+            val mGrade = (member.concreteGrade?.trim()?.ifEmpty { null } ?: mixGrade).uppercase()
             val rGrade = row?.concreteGrade?.trim()?.uppercase() ?: ""
             if (mGrade == "M15" || rGrade == "M15" || "PCC_ONLY_M15_IN_RCC" in mRes.warnings) {
                 if (violations.none { it.code == "PCC_ONLY_M15_IN_RCC" && it.memberId == member.id }) {
@@ -1102,7 +1676,8 @@ object BaselineBoundsChecker {
             }
 
             checkStirrupOrTieSpacingSanity(member, row, violations)
-            checkMemberSteelBounds(member, mRes, dimMap, vBase, mixConfig, violations, minSteelPctOut)
+            checkRawRebarSpecs(member, row, violations)
+            checkMemberSteelBounds(member, row, mRes, dimMap, vBase, mixConfig, violations, minSteelPctOut)
             checkBbsLinesSanity(member.id, mRes, violations)
         }
 
@@ -1195,9 +1770,9 @@ object BaselineBoundsChecker {
                 when (mType) {
                     "beam" -> {
                         val dia = safeDouble(updated.stirrupDiaMm) ?: 0.0
-                        val sp = safeDouble(updated.stirrupSpacingM) ?: 0.0
-                        if (dia >= 50.0 && sp > 0.0 && sp <= 0.032) {
-                            val newDia = round(sp * 1000.0).toInt()
+                        val sp = parseSpacingMeters(updated.stirrupSpacingM) ?: 0.0
+                        if (isDiaSpacingSwapped(dia, sp)) {
+                            val newDia = roundDecimals(if (sp <= 0.032) sp * 1000.0 else sp, 0).toInt()
                             val newSp = roundDecimals(dia / 1000.0, 4)
                             updated = updated.copy(stirrupDiaMm = newDia, stirrupSpacingM = newSp)
                             applied.add(
@@ -1227,10 +1802,10 @@ object BaselineBoundsChecker {
                     }
                     "column" -> {
                         val dia = safeDouble(updated.tieDiaMm) ?: 0.0
-                        val sConf = safeDouble(updated.tieConfSpacingM) ?: 0.0
-                        val sUnconf = safeDouble(updated.tieUnconfSpacingM) ?: 0.0
-                        if (dia >= 50.0 && sConf > 0.0 && sConf <= 0.032) {
-                            val newDia = round(sConf * 1000.0).toInt()
+                        val sConf = parseSpacingMeters(updated.tieConfSpacingM) ?: 0.0
+                        val sUnconf = parseSpacingMeters(updated.tieUnconfSpacingM) ?: 0.0
+                        if (isDiaSpacingSwapped(dia, sConf)) {
+                            val newDia = roundDecimals(if (sConf <= 0.032) sConf * 1000.0 else sConf, 0).toInt()
                             val newSp = roundDecimals(dia / 1000.0, 4)
                             updated = updated.copy(tieDiaMm = newDia, tieConfSpacingM = newSp)
                             applied.add(
@@ -1275,8 +1850,23 @@ object BaselineBoundsChecker {
                         }
                     }
                     "shear_wall" -> {
-                        val btSp = safeDouble(updated.boundaryTieSpacingM) ?: 0.0
-                        if (btSp >= 10.0) {
+                        val btDia = safeDouble(updated.boundaryTieDiaMm) ?: 0.0
+                        val btSp = parseSpacingMeters(updated.boundaryTieSpacingM) ?: 0.0
+                        if (isDiaSpacingSwapped(btDia, btSp)) {
+                            val newDia = roundDecimals(if (btSp <= 0.032) btSp * 1000.0 else btSp, 0).toInt()
+                            val newSp = roundDecimals(btDia / 1000.0, 4)
+                            updated = updated.copy(boundaryTieDiaMm = newDia, boundaryTieSpacingM = newSp)
+                            applied.add(
+                                AutoPatch(
+                                    rule = "mm_in_stirrup_swap",
+                                    memberId = updated.id,
+                                    fieldName = "boundary_tie_dia_mm/boundary_tie_spacing_m",
+                                    oldValue = btDia to btSp,
+                                    newValue = newDia to newSp,
+                                    reason = "Swapped and normalized boundary tie diameter and spacing.",
+                                ),
+                            )
+                        } else if (btSp >= 10.0) {
                             val newBt = roundDecimals(btSp / 1000.0, 4)
                             updated = updated.copy(boundaryTieSpacingM = newBt)
                             applied.add(

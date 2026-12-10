@@ -1222,7 +1222,7 @@
           "name": "Custom Mix 8.5 bags/m3 (1.5:3.0 remaining split, 36:64 20mm/10mm)",
           "mix_config": {
             "mode": "custom",
-            "concrete_grade": "M25",
+            "concrete_grade": "M35",
             "steel_grade": "Fe500",
             "wastage_percent": 0.0,
             "cement_kg_per_m3": null,

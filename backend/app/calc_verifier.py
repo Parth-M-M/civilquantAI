@@ -6,6 +6,7 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from app.boq_engine import BoqResult, MemberInput, MixConfig, calculate_project_boq
@@ -44,11 +45,11 @@ _PLAIN_NUM_RE = re.compile(r"""^\s*([+-]?\d+(?:\.\d+)?)\s*$""")
 _MULTI_DIM_SPLIT_RE = re.compile(r"""\s*(?:\u00d7|[xX*])\s*""")
 
 _COUNT_DIA_RE = re.compile(
-    r"""(\d+)\s*[-xX×]\s*(\d+(?:\.\d+)?)\s*mm(?:\s+(top|bot|bottom|extra|starters?))?""",
+    r"""(\d+)\s*[-xX\u00d7]\s*(\d+(?:\.\d+)?)\s*mm(?:\s+(top|bot|bottom|extra|starters?))?""",
     re.IGNORECASE,
 )
 _SPACING_SPEC_RE = re.compile(
-    r"""(?:(\d+)\s*L\b\s*)?(?:\d+\s*[- ]?curtain\s*)?(\d+(?:\.\d+)?)\s*mm\s*@\s*(\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?)\s*)?(mm|cm|m|"|in)?""",
+    r"""(?:(\d+)\s*L\b[\s-]*)?(?:\d+\s*[- ]?curtains?\s*)?(\d+(?:\.\d+)?)\s*mm\s*@\s*(\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?)\s*)?(mm|cm|m|"|in)?""",
     re.IGNORECASE,
 )
 _FY_RE = re.compile(r"""(\d{3,4})""")
@@ -130,6 +131,30 @@ class BaselineVerificationReport:
     )
     checked_members: int = 0
     conservation_passed: bool = True
+
+
+@dataclass(frozen=True)
+class _CountDiaSpec:
+    count: int
+    dia_mm: float
+    role: str
+
+
+@dataclass(frozen=True)
+class _SpacingSpec:
+    legs: int
+    has_legs: bool
+    dia_mm: float
+    s1_m: float
+    s2_m: float
+
+
+def _round_half_up(value: float, decimals: int) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return 0.0
+    quant = Decimal(10) ** -decimals
+    rounded = float(Decimal(str(value)).quantize(quant, rounding=ROUND_HALF_UP))
+    return 0.0 if rounded == 0.0 else rounded
 
 
 def _normalize_text(raw: str) -> str:
@@ -225,6 +250,36 @@ def independent_parse_dims_m(raw: str) -> list[float]:
     return parsed
 
 
+def _parse_spacing_m(raw: Any) -> float | None:
+    """Parse spacing in meters (plain numbers stay raw; unit-suffixed strings convert to meters)."""
+    plain = _safe_float(raw)
+    if plain is not None:
+        return plain
+    if not isinstance(raw, str):
+        return None
+    text = _normalize_text(raw)
+    if not text:
+        return None
+    m_ft_in = _FT_IN_RE.match(text)
+    if m_ft_in:
+        feet = float(m_ft_in.group(1))
+        inches = float(m_ft_in.group(2)) if m_ft_in.group(2) is not None else 0.0
+        meters = feet * _FOOT_TO_M + inches * _INCH_TO_M
+        return meters if math.isfinite(meters) else None
+    m_in = _IN_ONLY_RE.match(text)
+    if m_in:
+        meters = float(m_in.group(1)) * _INCH_TO_M
+        return meters if math.isfinite(meters) else None
+    m_metric = _METRIC_DIM_RE.match(text)
+    if m_metric:
+        num = float(m_metric.group(1))
+        unit = m_metric.group(2).lower()
+        scale = 0.001 if unit == "mm" else (0.01 if unit == "cm" else 1.0)
+        meters = num * scale
+        return meters if math.isfinite(meters) else None
+    return None
+
+
 def _parse_plan_count(raw: str | int | float | None) -> int:
     if raw is None or isinstance(raw, bool):
         return 0
@@ -233,7 +288,8 @@ def _parse_plan_count(raw: str | int | float | None) -> int:
     val = _safe_float(raw)
     if val is None or val <= 0.0:
         return 0
-    return int(round(val)) if abs(val - round(val)) < 1e-6 else int(math.floor(val))
+    rounded = _round_half_up(val, 0)
+    return int(rounded) if abs(val - rounded) < 1e-6 else int(math.floor(val))
 
 
 def _parse_fy_mpa(steel_grade: str | None) -> float:
@@ -250,28 +306,62 @@ def _circle_area_mm2(dia_mm: float) -> float:
     return math.pi * (dia_mm / 2.0) ** 2 if dia_mm > 0.0 else 0.0
 
 
-def _parse_spacing_spec(raw: str) -> tuple[int, float, float, float] | None:
-    """Parse stirrup/tie/mesh spacing specs independently into (legs, dia_mm, s1_m, s2_m)."""
+def _parse_count_dia_specs(raw: str) -> list[_CountDiaSpec]:
+    """Tokenize count-diameter rebar specs like '6-16mm' or '2-12mm top, 3-12mm bot'."""
     if not raw or not isinstance(raw, str):
-        return None
+        return []
     text = _normalize_text(raw)
-    m = _SPACING_SPEC_RE.search(text)
-    if not m:
-        return None
-    legs = int(m.group(1)) if m.group(1) else 2
-    dia_mm = float(m.group(2))
-    raw_s1 = float(m.group(3))
-    raw_s2 = float(m.group(4)) if m.group(4) else 0.0
-    unit = (m.group(5) or "mm").lower()
-    if unit == "mm":
-        scale = 0.001
-    elif unit == "cm":
-        scale = 0.01
-    elif unit in ('"', "in"):
-        scale = _INCH_TO_M
-    else:
-        scale = 1.0
-    return legs, dia_mm, raw_s1 * scale, raw_s2 * scale
+    specs: list[_CountDiaSpec] = []
+    for m in _COUNT_DIA_RE.finditer(text):
+        cnt = int(m.group(1))
+        dia = float(m.group(2))
+        role_raw = (m.group(3) or "").strip().lower()
+        if role_raw == "bottom":
+            role = "bot"
+        elif role_raw.startswith("starter"):
+            role = "starter"
+        else:
+            role = role_raw
+        specs.append(_CountDiaSpec(count=cnt, dia_mm=dia, role=role))
+    return specs
+
+
+def _parse_spacing_specs(raw: str) -> list[_SpacingSpec]:
+    """Parse all stirrup/tie/mesh spacing specs independently into _SpacingSpec tokens."""
+    if not raw or not isinstance(raw, str):
+        return []
+    text = _normalize_text(raw)
+    specs: list[_SpacingSpec] = []
+    for m in _SPACING_SPEC_RE.finditer(text):
+        has_legs = m.group(1) is not None
+        legs = int(m.group(1)) if has_legs else 2
+        dia_mm = float(m.group(2))
+        raw_s1 = float(m.group(3))
+        raw_s2 = float(m.group(4)) if m.group(4) else 0.0
+        unit = (m.group(5) or "mm").lower()
+        if unit == "mm":
+            scale = 0.001
+        elif unit == "cm":
+            scale = 0.01
+        elif unit in ('"', "in"):
+            scale = _INCH_TO_M
+        else:
+            scale = 1.0
+        specs.append(
+            _SpacingSpec(
+                legs=legs,
+                has_legs=has_legs,
+                dia_mm=dia_mm,
+                s1_m=raw_s1 * scale,
+                s2_m=raw_s2 * scale,
+            )
+        )
+    return specs
+
+
+def _parse_spacing_spec(raw: str) -> _SpacingSpec | None:
+    specs = _parse_spacing_specs(raw)
+    return specs[0] if specs else None
 
 
 def _parse_raw_dim_triplet(row: RawStage3Row) -> tuple[float, float, float]:
@@ -463,6 +553,12 @@ def _check_bbs_lines_sanity(
             )
 
 
+def _is_dia_spacing_swapped(dia: float | None, sp: float | None) -> bool:
+    if dia is None or sp is None or dia < 50.0:
+        return False
+    return (0.0 < sp <= 0.032) or (6.0 <= sp <= 32.0)
+
+
 def _check_stirrup_or_tie_spacing_sanity(
     member: MemberInput,
     row: RawStage3Row | None,
@@ -470,20 +566,9 @@ def _check_stirrup_or_tie_spacing_sanity(
 ) -> None:
     m_type = member.member_type.strip().lower()
     if m_type == "beam":
-        sp = _safe_float(member.stirrup_spacing_m)
+        sp = _parse_spacing_m(member.stirrup_spacing_m)
         dia = _safe_float(member.stirrup_dia_mm)
-        if sp is not None and sp >= 10.0:
-            violations.append(
-                BoundsViolation(
-                    code="STIRRUP_SPACING_UNIT_ERROR",
-                    member_id=member.id,
-                    message=f"Beam stirrup spacing {sp} m appears to be in mm.",
-                    actual=sp,
-                    expected="< 1.0 m",
-                    patchable_rule="mm_in_stirrup_swap",
-                )
-            )
-        elif dia is not None and sp is not None and dia >= 50.0 and 0.0 < sp <= 0.032:
+        if _is_dia_spacing_swapped(dia, sp):
             violations.append(
                 BoundsViolation(
                     code="STIRRUP_DIA_SPACING_SWAPPED",
@@ -494,10 +579,32 @@ def _check_stirrup_or_tie_spacing_sanity(
                     patchable_rule="mm_in_stirrup_swap",
                 )
             )
+        elif sp is not None and sp >= 10.0:
+            violations.append(
+                BoundsViolation(
+                    code="STIRRUP_SPACING_UNIT_ERROR",
+                    member_id=member.id,
+                    message=f"Beam stirrup spacing {sp} m appears to be in mm.",
+                    actual=sp,
+                    expected="< 1.0 m",
+                    patchable_rule="mm_in_stirrup_swap",
+                )
+            )
     elif m_type == "column":
-        s_conf = _safe_float(member.tie_conf_spacing_m)
-        s_unconf = _safe_float(member.tie_unconf_spacing_m)
+        s_conf = _parse_spacing_m(member.tie_conf_spacing_m)
+        s_unconf = _parse_spacing_m(member.tie_unconf_spacing_m)
         dia = _safe_float(member.tie_dia_mm)
+        if _is_dia_spacing_swapped(dia, s_conf):
+            violations.append(
+                BoundsViolation(
+                    code="TIE_DIA_SPACING_SWAPPED",
+                    member_id=member.id,
+                    message=f"Column tie dia ({dia}) and spacing ({s_conf}) appear swapped.",
+                    actual=f"dia={dia}, sp={s_conf}",
+                    expected="dia in mm <= 32, spacing in m",
+                    patchable_rule="mm_in_stirrup_swap",
+                )
+            )
         if (s_conf is not None and s_conf >= 10.0) or (s_unconf is not None and s_unconf >= 10.0):
             violations.append(
                 BoundsViolation(
@@ -509,20 +616,21 @@ def _check_stirrup_or_tie_spacing_sanity(
                     patchable_rule="mm_in_stirrup_swap",
                 )
             )
-        elif dia is not None and s_conf is not None and dia >= 50.0 and 0.0 < s_conf <= 0.032:
+    elif m_type == "shear_wall":
+        bt_sp = _parse_spacing_m(member.boundary_tie_spacing_m)
+        bt_dia = _safe_float(member.boundary_tie_dia_mm)
+        if _is_dia_spacing_swapped(bt_dia, bt_sp):
             violations.append(
                 BoundsViolation(
-                    code="TIE_DIA_SPACING_SWAPPED",
+                    code="BOUNDARY_TIE_DIA_SPACING_SWAPPED",
                     member_id=member.id,
-                    message=f"Column tie dia ({dia}) and spacing ({s_conf}) appear swapped.",
-                    actual=f"dia={dia}, sp={s_conf}",
+                    message=f"Shear wall boundary tie dia ({bt_dia}) and spacing ({bt_sp}) appear swapped.",
+                    actual=f"dia={bt_dia}, sp={bt_sp}",
                     expected="dia in mm <= 32, spacing in m",
                     patchable_rule="mm_in_stirrup_swap",
                 )
             )
-    elif m_type == "shear_wall":
-        bt_sp = _safe_float(member.boundary_tie_spacing_m)
-        if bt_sp is not None and bt_sp >= 10.0:
+        elif bt_sp is not None and bt_sp >= 10.0:
             violations.append(
                 BoundsViolation(
                     code="BOUNDARY_TIE_SPACING_UNIT_ERROR",
@@ -536,11 +644,11 @@ def _check_stirrup_or_tie_spacing_sanity(
 
     if row is not None and row.stirrup_or_tie_spec:
         parsed_spec = _parse_spacing_spec(row.stirrup_or_tie_spec)
-        if parsed_spec is not None:
-            _, _, raw_s1_m, _ = parsed_spec
+        if parsed_spec is not None and parsed_spec.s1_m > 0.0:
+            raw_s1_m = parsed_spec.s1_m
             if m_type == "beam":
-                sp = _safe_float(member.stirrup_spacing_m) or 0.0
-                if raw_s1_m > 0.0 and sp > 0.0 and abs(sp / raw_s1_m - 1000.0) < 10.0:
+                sp = _parse_spacing_m(member.stirrup_spacing_m) or 0.0
+                if sp > 0.0 and abs(sp / raw_s1_m - 1000.0) < 10.0:
                     if not any(v.member_id == member.id and v.patchable_rule == "mm_in_stirrup_swap" for v in violations):
                         violations.append(
                             BoundsViolation(
@@ -552,10 +660,426 @@ def _check_stirrup_or_tie_spacing_sanity(
                                 patchable_rule="mm_in_stirrup_swap",
                             )
                         )
+            elif m_type == "column":
+                s_conf = _parse_spacing_m(member.tie_conf_spacing_m) or 0.0
+                if s_conf > 0.0 and abs(s_conf / raw_s1_m - 1000.0) < 10.0:
+                    if not any(v.member_id == member.id and v.patchable_rule == "mm_in_stirrup_swap" for v in violations):
+                        violations.append(
+                            BoundsViolation(
+                                code="TIE_SPACING_UNIT_ERROR",
+                                member_id=member.id,
+                                message=f"Column tie spacing {s_conf}m is 1000x raw spec {raw_s1_m}m.",
+                                actual=s_conf,
+                                expected=raw_s1_m,
+                                patchable_rule="mm_in_stirrup_swap",
+                            )
+                        )
+            elif m_type == "shear_wall":
+                bt_sp = _parse_spacing_m(member.boundary_tie_spacing_m) or 0.0
+                if bt_sp > 0.0 and abs(bt_sp / raw_s1_m - 1000.0) < 10.0:
+                    if not any(v.member_id == member.id and v.patchable_rule == "mm_in_stirrup_swap" for v in violations):
+                        violations.append(
+                            BoundsViolation(
+                                code="BOUNDARY_TIE_SPACING_UNIT_ERROR",
+                                member_id=member.id,
+                                message=f"Boundary tie spacing {bt_sp}m is 1000x raw spec {raw_s1_m}m.",
+                                actual=bt_sp,
+                                expected=raw_s1_m,
+                                patchable_rule="mm_in_stirrup_swap",
+                            )
+                        )
+
+
+def _check_count_dia_match(
+    member_id: str,
+    label: str,
+    expected_cnt: int,
+    expected_dia: float,
+    actual_cnt: int,
+    actual_dia: float,
+    violations: list[BoundsViolation],
+) -> None:
+    if actual_cnt != expected_cnt or abs(actual_dia - expected_dia) > 1e-6:
+        violations.append(
+            BoundsViolation(
+                code="RAW_REBAR_MISMATCH",
+                member_id=member_id,
+                message=(
+                    f"{label} rebar ({actual_cnt}-{actual_dia:g}mm) disagrees with Stage 3 spec "
+                    f"({expected_cnt}-{expected_dia:g}mm)."
+                ),
+                actual=f"{actual_cnt}-{actual_dia:g}mm",
+                expected=f"{expected_cnt}-{expected_dia:g}mm",
+            )
+        )
+
+
+def _check_spacing_spec_match(
+    member_id: str,
+    label: str,
+    raw_spec: _SpacingSpec,
+    actual_dia: float,
+    actual_s1_m: float,
+    violations: list[BoundsViolation],
+    actual_legs: int | None = None,
+    actual_s2_m: float | None = None,
+    skip_dia_spacing_on_swap: bool = False,
+) -> None:
+    if raw_spec.has_legs and actual_legs is not None and actual_legs != raw_spec.legs:
+        violations.append(
+            BoundsViolation(
+                code="RAW_REBAR_MISMATCH",
+                member_id=member_id,
+                message=f"{label} legs ({actual_legs}L) disagrees with Stage 3 spec ({raw_spec.legs}L).",
+                actual=f"{actual_legs}L",
+                expected=f"{raw_spec.legs}L",
+            )
+        )
+    if skip_dia_spacing_on_swap:
+        return
+    dia_diff = abs(actual_dia - raw_spec.dia_mm) > 1e-6
+    s1_diff = raw_spec.s1_m > 0.0 and abs(actual_s1_m - raw_spec.s1_m) > 1e-4
+    s2_diff = raw_spec.s2_m > 0.0 and actual_s2_m is not None and abs(actual_s2_m - raw_spec.s2_m) > 1e-4
+    if dia_diff or s1_diff or s2_diff:
+        exp_str = f"{raw_spec.dia_mm:g}mm @ {raw_spec.s1_m:g}m" + (
+            f"/{raw_spec.s2_m:g}m" if raw_spec.s2_m > 0.0 else ""
+        )
+        act_str = f"{actual_dia:g}mm @ {actual_s1_m:g}m" + (
+            f"/{actual_s2_m:g}m" if raw_spec.s2_m > 0.0 and actual_s2_m is not None else ""
+        )
+        violations.append(
+            BoundsViolation(
+                code="RAW_REBAR_MISMATCH",
+                member_id=member_id,
+                message=f"{label} ({act_str}) disagrees with Stage 3 spec ({exp_str}).",
+                actual=act_str,
+                expected=exp_str,
+            )
+        )
+
+
+def _check_raw_rebar_specs(
+    member: MemberInput,
+    row: RawStage3Row | None,
+    violations: list[BoundsViolation],
+) -> None:
+    if row is None:
+        return
+    m_type = member.member_type.strip().lower()
+    has_swap_rule = any(
+        v.member_id == member.id and v.patchable_rule == "mm_in_stirrup_swap" for v in violations
+    )
+
+    main_raw = (row.main_rebar_spec or "").strip()
+    dist_raw = (row.dist_or_sec_rebar_spec or "").strip()
+    stirrup_raw = (row.stirrup_or_tie_spec or "").strip()
+
+    if m_type == "beam":
+        if main_raw:
+            tokens = _parse_count_dia_specs(main_raw)
+            tagged = [t for t in tokens if t.role in ("top", "bot", "extra")]
+            if tagged:
+                for role, act_cnt, raw_dia in (
+                    ("top", int(member.top_bar_count), member.top_bar_dia_mm),
+                    ("bot", int(member.bottom_bar_count), member.bottom_bar_dia_mm),
+                    ("extra", int(member.extra_bar_count), member.extra_bar_dia_mm),
+                ):
+                    role_tokens = [t for t in tagged if t.role == role]
+                    if len(role_tokens) == 1:
+                        _check_count_dia_match(
+                            member.id,
+                            f"beam.{role}",
+                            role_tokens[0].count,
+                            role_tokens[0].dia_mm,
+                            act_cnt,
+                            _safe_float(raw_dia) or 0.0,
+                            violations,
+                        )
+            elif len(tokens) == 1:
+                tot_cnt = int(member.top_bar_count) + int(member.bottom_bar_count) + int(member.extra_bar_count)
+                first_dia = (
+                    _safe_float(member.bottom_bar_dia_mm)
+                    or _safe_float(member.top_bar_dia_mm)
+                    or _safe_float(member.extra_bar_dia_mm)
+                    or 0.0
+                )
+                _check_count_dia_match(
+                    member.id,
+                    "beam.main",
+                    tokens[0].count,
+                    tokens[0].dia_mm,
+                    tot_cnt,
+                    first_dia,
+                    violations,
+                )
+        if dist_raw:
+            dist_tokens = _parse_count_dia_specs(dist_raw)
+            if len(dist_tokens) == 1:
+                _check_count_dia_match(
+                    member.id,
+                    "beam.extra",
+                    dist_tokens[0].count,
+                    dist_tokens[0].dia_mm,
+                    int(member.extra_bar_count),
+                    _safe_float(member.extra_bar_dia_mm) or 0.0,
+                    violations,
+                )
+        if stirrup_raw:
+            sp_spec = _parse_spacing_spec(stirrup_raw)
+            if sp_spec is not None:
+                mem_legs = int(member.stirrup_legs)
+                _check_spacing_spec_match(
+                    member.id,
+                    "beam.stirrup",
+                    sp_spec,
+                    _safe_float(member.stirrup_dia_mm) or 0.0,
+                    _parse_spacing_m(member.stirrup_spacing_m) or 0.0,
+                    violations,
+                    actual_legs=mem_legs,
+                    skip_dia_spacing_on_swap=has_swap_rule,
+                )
+
+    elif m_type == "column":
+        if main_raw:
+            tokens = _parse_count_dia_specs(main_raw)
+            if len(tokens) == 1:
+                _check_count_dia_match(
+                    member.id,
+                    "column.primary",
+                    tokens[0].count,
+                    tokens[0].dia_mm,
+                    int(member.primary_bar_count),
+                    _safe_float(member.primary_bar_dia_mm) or 0.0,
+                    violations,
+                )
+            elif len(tokens) >= 2:
+                _check_count_dia_match(
+                    member.id,
+                    "column.primary",
+                    tokens[0].count,
+                    tokens[0].dia_mm,
+                    int(member.primary_bar_count),
+                    _safe_float(member.primary_bar_dia_mm) or 0.0,
+                    violations,
+                )
+                _check_count_dia_match(
+                    member.id,
+                    "column.secondary",
+                    tokens[1].count,
+                    tokens[1].dia_mm,
+                    int(member.secondary_bar_count),
+                    _safe_float(member.secondary_bar_dia_mm) or 0.0,
+                    violations,
+                )
+        if dist_raw:
+            dist_tokens = _parse_count_dia_specs(dist_raw)
+            if len(dist_tokens) == 1:
+                _check_count_dia_match(
+                    member.id,
+                    "column.secondary",
+                    dist_tokens[0].count,
+                    dist_tokens[0].dia_mm,
+                    int(member.secondary_bar_count),
+                    _safe_float(member.secondary_bar_dia_mm) or 0.0,
+                    violations,
+                )
+        if stirrup_raw:
+            sp_spec = _parse_spacing_spec(stirrup_raw)
+            if sp_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "column.tie",
+                    sp_spec,
+                    _safe_float(member.tie_dia_mm) or 0.0,
+                    _parse_spacing_m(member.tie_conf_spacing_m) or 0.0,
+                    violations,
+                    actual_s2_m=_parse_spacing_m(member.tie_unconf_spacing_m) or 0.0,
+                    skip_dia_spacing_on_swap=has_swap_rule,
+                )
+
+    elif m_type == "slab":
+        both_ways = "both ways" in main_raw.lower()
+        if main_raw:
+            sp_spec = _parse_spacing_spec(main_raw)
+            if sp_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "slab.main",
+                    sp_spec,
+                    _safe_float(member.main_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.main_spacing_m) or 0.0,
+                    violations,
+                )
+                if both_ways and not dist_raw:
+                    _check_spacing_spec_match(
+                        member.id,
+                        "slab.dist",
+                        sp_spec,
+                        _safe_float(member.dist_bar_dia_mm) or 0.0,
+                        _parse_spacing_m(member.dist_spacing_m) or 0.0,
+                        violations,
+                    )
+        if dist_raw:
+            dist_spec = _parse_spacing_spec(dist_raw)
+            if dist_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "slab.dist",
+                    dist_spec,
+                    _safe_float(member.dist_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.dist_spacing_m) or 0.0,
+                    violations,
+                )
+
+    elif m_type == "footing":
+        both_ways = "both ways" in main_raw.lower()
+        if main_raw:
+            specs = _parse_spacing_specs(main_raw)
+            if len(specs) == 1:
+                _check_spacing_spec_match(
+                    member.id,
+                    "footing.bar_x",
+                    specs[0],
+                    _safe_float(member.bar_x_dia_mm) or 0.0,
+                    _parse_spacing_m(member.bar_x_spacing_m) or 0.0,
+                    violations,
+                )
+                if both_ways:
+                    _check_spacing_spec_match(
+                        member.id,
+                        "footing.bar_y",
+                        specs[0],
+                        _safe_float(member.bar_y_dia_mm) or 0.0,
+                        _parse_spacing_m(member.bar_y_spacing_m) or 0.0,
+                        violations,
+                    )
+            elif len(specs) >= 2:
+                _check_spacing_spec_match(
+                    member.id,
+                    "footing.bar_x",
+                    specs[0],
+                    _safe_float(member.bar_x_dia_mm) or 0.0,
+                    _parse_spacing_m(member.bar_x_spacing_m) or 0.0,
+                    violations,
+                )
+                _check_spacing_spec_match(
+                    member.id,
+                    "footing.bar_y",
+                    specs[1],
+                    _safe_float(member.bar_y_dia_mm) or 0.0,
+                    _parse_spacing_m(member.bar_y_spacing_m) or 0.0,
+                    violations,
+                )
+        if dist_raw:
+            starter_tokens = _parse_count_dia_specs(dist_raw)
+            if len(starter_tokens) == 1:
+                _check_count_dia_match(
+                    member.id,
+                    "footing.starters",
+                    starter_tokens[0].count,
+                    starter_tokens[0].dia_mm,
+                    int(member.starter_count),
+                    _safe_float(member.starter_dia_mm) or 0.0,
+                    violations,
+                )
+            else:
+                y_spec = _parse_spacing_spec(dist_raw)
+                if y_spec is not None:
+                    _check_spacing_spec_match(
+                        member.id,
+                        "footing.bar_y",
+                        y_spec,
+                        _safe_float(member.bar_y_dia_mm) or 0.0,
+                        _parse_spacing_m(member.bar_y_spacing_m) or 0.0,
+                        violations,
+                    )
+
+    elif m_type == "staircase":
+        if main_raw:
+            sp_spec = _parse_spacing_spec(main_raw)
+            if sp_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "staircase.main",
+                    sp_spec,
+                    _safe_float(member.main_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.main_spacing_m) or 0.0,
+                    violations,
+                )
+        if dist_raw:
+            dist_spec = _parse_spacing_spec(dist_raw)
+            if dist_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "staircase.dist",
+                    dist_spec,
+                    _safe_float(member.dist_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.dist_spacing_m) or 0.0,
+                    violations,
+                )
+        if stirrup_raw:
+            land_spec = _parse_spacing_spec(stirrup_raw)
+            if land_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "staircase.landing",
+                    land_spec,
+                    _safe_float(member.landing_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.landing_spacing_m) or 0.0,
+                    violations,
+                )
+
+    elif m_type == "shear_wall":
+        if main_raw:
+            v_spec = _parse_spacing_spec(main_raw)
+            if v_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "shear_wall.vert",
+                    v_spec,
+                    _safe_float(member.vert_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.vert_spacing_m) or 0.0,
+                    violations,
+                )
+        if dist_raw:
+            h_spec = _parse_spacing_spec(dist_raw)
+            if h_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "shear_wall.horiz",
+                    h_spec,
+                    _safe_float(member.horiz_bar_dia_mm) or 0.0,
+                    _parse_spacing_m(member.horiz_spacing_m) or 0.0,
+                    violations,
+                )
+        if stirrup_raw:
+            be_tokens = _parse_count_dia_specs(stirrup_raw)
+            if len(be_tokens) == 1:
+                _check_count_dia_match(
+                    member.id,
+                    "shear_wall.boundary_vert",
+                    be_tokens[0].count,
+                    be_tokens[0].dia_mm,
+                    int(member.boundary_bar_count),
+                    _safe_float(member.boundary_bar_dia_mm) or 0.0,
+                    violations,
+                )
+            bt_spec = _parse_spacing_spec(stirrup_raw)
+            if bt_spec is not None:
+                _check_spacing_spec_match(
+                    member.id,
+                    "shear_wall.boundary_tie",
+                    bt_spec,
+                    _safe_float(member.boundary_tie_dia_mm) or 0.0,
+                    _parse_spacing_m(member.boundary_tie_spacing_m) or 0.0,
+                    violations,
+                    skip_dia_spacing_on_swap=has_swap_rule,
+                )
 
 
 def _check_member_steel_bounds(
     member: MemberInput,
+    row: RawStage3Row | None,
     member_result: Any,
     dim_map: dict[str, float],
     v_base: float,
@@ -564,7 +1088,7 @@ def _check_member_steel_bounds(
     min_steel_pct_out: dict[str, float],
 ) -> None:
     m_type = member.member_type.strip().lower()
-    s_grade = (member.steel_grade or mix_config.steel_grade or "Fe415").strip()
+    s_grade = (member.steel_grade or "").strip() or (mix_config.steel_grade or "").strip() or "Fe415"
     fy = _parse_fy_mpa(s_grade)
 
     # Check intensity bounds
@@ -592,7 +1116,7 @@ def _check_member_steel_bounds(
         if gross_area > 0.0:
             min_pct = (0.85 / fy) * 100.0
             grade_key = f"Fe{int(fy)}"
-            min_steel_pct_out[grade_key] = round(min_pct, 4)
+            min_steel_pct_out[grade_key] = _round_half_up(min_pct, 4)
 
             bot_dia = _safe_float(member.bottom_bar_dia_mm) or 0.0
             top_dia = _safe_float(member.top_bar_dia_mm) or 0.0
@@ -612,7 +1136,7 @@ def _check_member_steel_bounds(
                         message=(
                             f"Beam tension steel {bot_pct:.4f}% below IS-456 0.85/fy minimum {min_pct:.4f}%."
                         ),
-                        actual=round(bot_pct, 4),
+                        actual=_round_half_up(bot_pct, 4),
                         expected=f">= {min_pct:.4f}%",
                     )
                 )
@@ -622,17 +1146,18 @@ def _check_member_steel_bounds(
                         code="BEAM_MAX_STEEL_VIOLATION",
                         member_id=member.id,
                         message=f"Beam total steel {total_pct:.4f}% exceeds 4.0% b*D cap.",
-                        actual=round(total_pct, 4),
+                        actual=_round_half_up(total_pct, 4),
                         expected="<= 4.0%",
                     )
                 )
 
-        # Stirrup count sanity check
+        # Stirrup count sanity check (use tokenized raw stirrup spacing when available)
         length_m = dim_map.get("length_m", 0.0)
-        st_sp = _safe_float(member.stirrup_spacing_m) or 0.0
+        raw_st_spec = _parse_spacing_spec(row.stirrup_or_tie_spec) if row and row.stirrup_or_tie_spec else None
+        st_sp = raw_st_spec.s1_m if raw_st_spec and raw_st_spec.s1_m > 0.0 else (_parse_spacing_m(member.stirrup_spacing_m) or 0.0)
         qty = max(1, int(_safe_float(member.qty) or 1))
         if length_m > 0.0 and 0.0 < st_sp < 10.0:
-            exp_st_cnt = (math.floor(length_m / st_sp) + 1) * qty
+            exp_st_cnt = (math.floor(length_m / st_sp + 1e-9) + 1) * qty
             for line in member_result.bbs_lines:
                 if line.mark.startswith("stirrup_") and abs(line.count - exp_st_cnt) > qty:
                     violations.append(
@@ -664,7 +1189,7 @@ def _check_member_steel_bounds(
                         code="COLUMN_MIN_STEEL_VIOLATION",
                         member_id=member.id,
                         message=f"Column steel {col_pct:.4f}% below 0.8% minimum.",
-                        actual=round(col_pct, 4),
+                        actual=_round_half_up(col_pct, 4),
                         expected=">= 0.8%",
                     )
                 )
@@ -674,22 +1199,31 @@ def _check_member_steel_bounds(
                         code="COLUMN_MAX_STEEL_VIOLATION",
                         member_id=member.id,
                         message=f"Column steel {col_pct:.4f}% exceeds 6.0% maximum.",
-                        actual=round(col_pct, 4),
+                        actual=_round_half_up(col_pct, 4),
                         expected="<= 6.0%",
                     )
                 )
 
-        # Column tie count sanity check (IS 13920 confinement zones)
-        s_conf = _safe_float(member.tie_conf_spacing_m) or 0.0
-        s_unconf = _safe_float(member.tie_unconf_spacing_m) or 0.0
+        # Column tie count sanity check (IS 13920 confinement zones; prefer raw spec spacings if present)
+        raw_tie_spec = _parse_spacing_spec(row.stirrup_or_tie_spec) if row and row.stirrup_or_tie_spec else None
+        s_conf = (
+            raw_tie_spec.s1_m
+            if raw_tie_spec and raw_tie_spec.s1_m > 0.0
+            else (_parse_spacing_m(member.tie_conf_spacing_m) or 0.0)
+        )
+        s_unconf = (
+            raw_tie_spec.s2_m
+            if raw_tie_spec and raw_tie_spec.s2_m > 0.0
+            else (_parse_spacing_m(member.tie_unconf_spacing_m) or 0.0)
+        )
         qty = max(1, int(_safe_float(member.qty) or 1))
         if h_m > 0.0 and 0.0 < s_conf < 10.0:
             lo = max(b_m, d_m, h_m / 6.0, 0.45)
             if h_m <= 2.0 * lo:
-                exp_ties = (math.floor(h_m / s_conf) + 1) * qty
+                exp_ties = (math.floor(h_m / s_conf + 1e-9) + 1) * qty
             else:
                 h_unconf = h_m - 2.0 * lo
-                conf_t = 2 * (math.floor(lo / s_conf) + 1)
+                conf_t = 2 * (math.floor(lo / s_conf + 1e-9) + 1)
                 unconf_t = max(0, math.ceil(h_unconf / s_unconf) - 1) if 0.0 < s_unconf < 10.0 else 0
                 exp_ties = (conf_t + unconf_t) * qty
             for line in member_result.bbs_lines:
@@ -712,9 +1246,9 @@ def _check_member_steel_bounds(
         if l_m > 0.0 and b_m > 0.0 and d_edge_m > 0.0:
             mean_d_mm = ((v_base / qty) / (l_m * b_m)) * 1000.0 if v_base > 0.0 else d_edge_m * 1000.0
             bx_dia = _safe_float(member.bar_x_dia_mm) or 0.0
-            bx_sp = _safe_float(member.bar_x_spacing_m) or 0.0
+            bx_sp = _parse_spacing_m(member.bar_x_spacing_m) or 0.0
             if bx_dia > 0.0 and bx_sp > 0.0:
-                cnt_x = math.floor(b_m / bx_sp) + 1
+                cnt_x = math.floor(b_m / bx_sp + 1e-9) + 1
                 pct_x = (cnt_x * _circle_area_mm2(bx_dia) / (b_m * 1000.0 * mean_d_mm)) * 100.0
                 if pct_x < 0.12 - 1e-6:
                     violations.append(
@@ -722,14 +1256,14 @@ def _check_member_steel_bounds(
                             code="FOOTING_MIN_STEEL_X_VIOLATION",
                             member_id=member.id,
                             message=f"Footing X-dir steel {pct_x:.4f}% below 0.12% minimum.",
-                            actual=round(pct_x, 4),
+                            actual=_round_half_up(pct_x, 4),
                             expected=">= 0.12%",
                         )
                     )
             by_dia = _safe_float(member.bar_y_dia_mm) or 0.0
-            by_sp = _safe_float(member.bar_y_spacing_m) or 0.0
+            by_sp = _parse_spacing_m(member.bar_y_spacing_m) or 0.0
             if by_dia > 0.0 and by_sp > 0.0:
-                cnt_y = math.floor(l_m / by_sp) + 1
+                cnt_y = math.floor(l_m / by_sp + 1e-9) + 1
                 pct_y = (cnt_y * _circle_area_mm2(by_dia) / (l_m * 1000.0 * mean_d_mm)) * 100.0
                 if pct_y < 0.12 - 1e-6:
                     violations.append(
@@ -737,7 +1271,7 @@ def _check_member_steel_bounds(
                             code="FOOTING_MIN_STEEL_Y_VIOLATION",
                             member_id=member.id,
                             message=f"Footing Y-dir steel {pct_y:.4f}% below 0.12% minimum.",
-                            actual=round(pct_y, 4),
+                            actual=_round_half_up(pct_y, 4),
                             expected=">= 0.12%",
                         )
                     )
@@ -746,7 +1280,7 @@ def _check_member_steel_bounds(
         t_mm = dim_map.get("thickness_m", 0.0) * 1000.0
         if t_mm > 0.0:
             v_dia = _safe_float(member.vert_bar_dia_mm) or 0.0
-            v_sp_mm = (_safe_float(member.vert_spacing_m) or 0.0) * 1000.0
+            v_sp_mm = (_parse_spacing_m(member.vert_spacing_m) or 0.0) * 1000.0
             if v_dia > 0.0 and v_sp_mm > 0.0:
                 v_pct = (2.0 * _circle_area_mm2(v_dia) / (v_sp_mm * t_mm)) * 100.0
                 if v_pct < 0.25 - 1e-6:
@@ -755,12 +1289,12 @@ def _check_member_steel_bounds(
                             code="SHEAR_WALL_MIN_CURTAIN_VERT_VIOLATION",
                             member_id=member.id,
                             message=f"Shear wall vertical curtain steel {v_pct:.4f}% below 0.25% IS-13920 minimum.",
-                            actual=round(v_pct, 4),
+                            actual=_round_half_up(v_pct, 4),
                             expected=">= 0.25%",
                         )
                     )
             h_dia = _safe_float(member.horiz_bar_dia_mm) or 0.0
-            h_sp_mm = (_safe_float(member.horiz_spacing_m) or 0.0) * 1000.0
+            h_sp_mm = (_parse_spacing_m(member.horiz_spacing_m) or 0.0) * 1000.0
             if h_dia > 0.0 and h_sp_mm > 0.0:
                 h_pct = (2.0 * _circle_area_mm2(h_dia) / (h_sp_mm * t_mm)) * 100.0
                 if h_pct < 0.25 - 1e-6:
@@ -769,7 +1303,7 @@ def _check_member_steel_bounds(
                             code="SHEAR_WALL_MIN_CURTAIN_HORIZ_VIOLATION",
                             member_id=member.id,
                             message=f"Shear wall horizontal curtain steel {h_pct:.4f}% below 0.25% IS-13920 minimum.",
-                            actual=round(h_pct, 4),
+                            actual=_round_half_up(h_pct, 4),
                             expected=">= 0.25%",
                         )
                     )
@@ -813,7 +1347,7 @@ def _check_conservation(
                 code="CONSERVATION_GROSS_WET_MISMATCH",
                 message=f"gross_wet_m3 ({mat.gross_wet_m3:.4f}) inconsistent with net_wet_m3 * (1 + wastage).",
                 actual=mat.gross_wet_m3,
-                expected=round(exp_gross, 4),
+                expected=_round_half_up(exp_gross, 4),
             )
         )
 
@@ -826,7 +1360,7 @@ def _check_conservation(
                 code="CONSERVATION_DRY_VOL_MISMATCH",
                 message=f"dry_vol_m3 ({mat.dry_vol_m3:.4f}) != gross_wet_m3 * 1.54 ({exp_dry:.4f}).",
                 actual=mat.dry_vol_m3,
-                expected=round(exp_dry, 4),
+                expected=_round_half_up(exp_dry, 4),
             )
         )
 
@@ -854,7 +1388,7 @@ def _check_conservation(
                     f"BBS line steel sum ({bbs_steel_sum:.2f} kg) differs from "
                     f"total_net_steel_kg ({boq_result.total_net_steel_kg:.2f} kg)."
                 ),
-                actual=round(bbs_steel_sum, 2),
+                actual=_round_half_up(bbs_steel_sum, 2),
                 expected=boq_result.total_net_steel_kg,
             )
         )
@@ -869,7 +1403,7 @@ def _check_conservation(
                     f"Bar summary steel sum ({summary_steel_sum:.2f} kg) differs from "
                     f"total_net_steel_kg ({boq_result.total_net_steel_kg:.2f} kg)."
                 ),
-                actual=round(summary_steel_sum, 2),
+                actual=_round_half_up(summary_steel_sum, 2),
                 expected=boq_result.total_net_steel_kg,
             )
         )
@@ -889,7 +1423,30 @@ def verify_baseline_bounds(
     baseline_volumes: dict[str, float] = {}
     min_steel_pct_out: dict[str, float] = {}
 
-    rows_by_mark: dict[str, RawStage3Row] = {row.mark: row for row in raw_rows}
+    rows_by_mark: dict[str, RawStage3Row] = {}
+    for row in raw_rows:
+        if row.mark in rows_by_mark:
+            violations.append(
+                BoundsViolation(
+                    code="DUPLICATE_RAW_ROW_MARK",
+                    member_id=row.mark,
+                    message=f"Duplicate Stage 3 raw row mark '{row.mark}'.",
+                )
+            )
+        else:
+            rows_by_mark[row.mark] = row
+
+    member_ids = {m.id for m in members}
+    for row in raw_rows:
+        if row.mark not in member_ids:
+            violations.append(
+                BoundsViolation(
+                    code="UNMATCHED_RAW_ROW",
+                    member_id=row.mark,
+                    message=f"Stage 3 raw row '{row.mark}' ({row.row_id}) has no matching member in BoQ input.",
+                )
+            )
+
     results_by_id = {m_res.id: m_res for m_res in boq_result.members}
 
     mix_grade = (mix_config.concrete_grade or "").strip().upper()
@@ -904,7 +1461,18 @@ def verify_baseline_bounds(
             )
         )
 
+    seen_member_ids: set[str] = set()
     for member in members:
+        if member.id in seen_member_ids:
+            violations.append(
+                BoundsViolation(
+                    code="DUPLICATE_MEMBER_ID",
+                    member_id=member.id,
+                    message=f"Duplicate member id '{member.id}' in members.",
+                )
+            )
+        seen_member_ids.add(member.id)
+
         row = rows_by_mark.get(member.id)
         m_res = results_by_id.get(member.id)
         if m_res is None:
@@ -917,7 +1485,7 @@ def verify_baseline_bounds(
             )
             continue
 
-        m_grade = (member.concrete_grade or mix_grade).strip().upper()
+        m_grade = ((member.concrete_grade or "").strip() or mix_grade).upper()
         r_grade = row.concrete_grade.strip().upper() if row and row.concrete_grade else ""
         if m_grade == "M15" or r_grade == "M15" or "PCC_ONLY_M15_IN_RCC" in m_res.warnings:
             if not any(v.code == "PCC_ONLY_M15_IN_RCC" and v.member_id == member.id for v in violations):
@@ -932,7 +1500,7 @@ def verify_baseline_bounds(
                 )
 
         dim_map, v_base = _extract_expected_raw_dims(member, row)
-        baseline_volumes[member.id] = round(v_base, 4)
+        baseline_volumes[member.id] = _round_half_up(v_base, 4)
 
         if row is not None:
             raw_qty = _parse_plan_count(row.plan_count)
@@ -970,14 +1538,15 @@ def verify_baseline_bounds(
                         f"{v_base:.4f} m3 beyond +/-{vol_tol:.4f}."
                     ),
                     actual=m_res.net_wet_m3,
-                    expected=round(v_base, 4),
+                    expected=_round_half_up(v_base, 4),
                     patchable_rule=patch_rule,
                 )
             )
 
         _check_stirrup_or_tie_spacing_sanity(member, row, violations)
+        _check_raw_rebar_specs(member, row, violations)
         _check_member_steel_bounds(
-            member, m_res, dim_map, v_base, mix_config, violations, min_steel_pct_out
+            member, row, m_res, dim_map, v_base, mix_config, violations, min_steel_pct_out
         )
         _check_bbs_lines_sanity(member.id, m_res, violations)
 
@@ -1046,7 +1615,7 @@ def _apply_whitelisted_patches(
                 old_val = getattr(updated, field_name)
                 old_m = independent_parse_dim_m(old_val)
                 if raw_m > 0.0 and _is_unit_conversion_ratio(old_m, raw_m):
-                    new_val = round(raw_m, 6)
+                    new_val = _round_half_up(raw_m, 6)
                     updated = dataclasses.replace(updated, **{field_name: new_val})
                     applied.append(
                         AutoPatch(
@@ -1062,10 +1631,10 @@ def _apply_whitelisted_patches(
         if "mm_in_stirrup_swap" in rules:
             if m_type == "beam":
                 dia = _safe_float(updated.stirrup_dia_mm) or 0.0
-                sp = _safe_float(updated.stirrup_spacing_m) or 0.0
-                if dia >= 50.0 and 0.0 < sp <= 0.032:
-                    new_dia = round(sp * 1000.0)
-                    new_sp = round(dia / 1000.0, 4)
+                sp = _parse_spacing_m(updated.stirrup_spacing_m) or 0.0
+                if _is_dia_spacing_swapped(dia, sp):
+                    new_dia = int(_round_half_up(sp * 1000.0 if sp <= 0.032 else sp, 0))
+                    new_sp = _round_half_up(dia / 1000.0, 4)
                     updated = dataclasses.replace(
                         updated, stirrup_dia_mm=new_dia, stirrup_spacing_m=new_sp
                     )
@@ -1080,7 +1649,7 @@ def _apply_whitelisted_patches(
                         )
                     )
                 elif sp >= 10.0:
-                    new_sp = round(sp / 1000.0, 4)
+                    new_sp = _round_half_up(sp / 1000.0, 4)
                     updated = dataclasses.replace(updated, stirrup_spacing_m=new_sp)
                     applied.append(
                         AutoPatch(
@@ -1094,11 +1663,11 @@ def _apply_whitelisted_patches(
                     )
             elif m_type == "column":
                 dia = _safe_float(updated.tie_dia_mm) or 0.0
-                s_conf = _safe_float(updated.tie_conf_spacing_m) or 0.0
-                s_unconf = _safe_float(updated.tie_unconf_spacing_m) or 0.0
-                if dia >= 50.0 and 0.0 < s_conf <= 0.032:
-                    new_dia = round(s_conf * 1000.0)
-                    new_sp = round(dia / 1000.0, 4)
+                s_conf = _parse_spacing_m(updated.tie_conf_spacing_m) or 0.0
+                s_unconf = _parse_spacing_m(updated.tie_unconf_spacing_m) or 0.0
+                if _is_dia_spacing_swapped(dia, s_conf):
+                    new_dia = int(_round_half_up(s_conf * 1000.0 if s_conf <= 0.032 else s_conf, 0))
+                    new_sp = _round_half_up(dia / 1000.0, 4)
                     updated = dataclasses.replace(
                         updated, tie_dia_mm=new_dia, tie_conf_spacing_m=new_sp
                     )
@@ -1114,7 +1683,7 @@ def _apply_whitelisted_patches(
                     )
                 else:
                     if s_conf >= 10.0:
-                        new_conf = round(s_conf / 1000.0, 4)
+                        new_conf = _round_half_up(s_conf / 1000.0, 4)
                         updated = dataclasses.replace(updated, tie_conf_spacing_m=new_conf)
                         applied.append(
                             AutoPatch(
@@ -1127,7 +1696,7 @@ def _apply_whitelisted_patches(
                             )
                         )
                     if s_unconf >= 10.0:
-                        new_unconf = round(s_unconf / 1000.0, 4)
+                        new_unconf = _round_half_up(s_unconf / 1000.0, 4)
                         updated = dataclasses.replace(updated, tie_unconf_spacing_m=new_unconf)
                         applied.append(
                             AutoPatch(
@@ -1140,9 +1709,26 @@ def _apply_whitelisted_patches(
                             )
                         )
             elif m_type == "shear_wall":
-                bt_sp = _safe_float(updated.boundary_tie_spacing_m) or 0.0
-                if bt_sp >= 10.0:
-                    new_bt = round(bt_sp / 1000.0, 4)
+                bt_dia = _safe_float(updated.boundary_tie_dia_mm) or 0.0
+                bt_sp = _parse_spacing_m(updated.boundary_tie_spacing_m) or 0.0
+                if _is_dia_spacing_swapped(bt_dia, bt_sp):
+                    new_dia = int(_round_half_up(bt_sp * 1000.0 if bt_sp <= 0.032 else bt_sp, 0))
+                    new_sp = _round_half_up(bt_dia / 1000.0, 4)
+                    updated = dataclasses.replace(
+                        updated, boundary_tie_dia_mm=new_dia, boundary_tie_spacing_m=new_sp
+                    )
+                    applied.append(
+                        AutoPatch(
+                            rule="mm_in_stirrup_swap",
+                            member_id=updated.id,
+                            field_name="boundary_tie_dia_mm/boundary_tie_spacing_m",
+                            old_value=(bt_dia, bt_sp),
+                            new_value=(new_dia, new_sp),
+                            reason="Swapped and normalized boundary tie diameter and spacing.",
+                        )
+                    )
+                elif bt_sp >= 10.0:
+                    new_bt = _round_half_up(bt_sp / 1000.0, 4)
                     updated = dataclasses.replace(updated, boundary_tie_spacing_m=new_bt)
                     applied.append(
                         AutoPatch(

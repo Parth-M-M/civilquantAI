@@ -307,3 +307,207 @@ def test_high_cement_dosage_clamps_aggregates_non_negative() -> None:
     assert result.materials.agg_20mm_m3 == 0.0
     assert result.materials.agg_10mm_m3 == 0.0
     assert result.materials.agg_kg == 0.0
+
+
+def test_blank_grade_fallback_and_beam_cover_sanitization() -> None:
+    mix = MixConfig(
+        mode="nominal_m20",
+        concrete_grade="M25",
+        steel_grade="Fe500",
+        beam_cover_mm=float("nan"),
+    )
+    beam_blank = MemberInput(
+        id="B_BLANK_GRADE",
+        member_type="beam",
+        qty=1,
+        concrete_grade="   ",
+        steel_grade="",
+        width_m=0.23,
+        depth_m=0.45,
+        length_m=4.0,
+        slab_thickness_m=0.15,
+        top_bar_count=2,
+        top_bar_dia_mm=16,
+        bottom_bar_count=3,
+        bottom_bar_dia_mm=16,
+        stirrup_legs=2,
+        stirrup_dia_mm=8,
+        stirrup_spacing_m=0.15,
+    )
+    beam_default_mix = MixConfig(
+        mode="nominal_m20",
+        concrete_grade="M25",
+        steel_grade="Fe500",
+        beam_cover_mm=20.0,
+    )
+    beam_explicit = MemberInput(
+        id="B_BLANK_GRADE",
+        member_type="beam",
+        qty=1,
+        concrete_grade="M25",
+        steel_grade="Fe500",
+        width_m=0.23,
+        depth_m=0.45,
+        length_m=4.0,
+        slab_thickness_m=0.15,
+        top_bar_count=2,
+        top_bar_dia_mm=16,
+        bottom_bar_count=3,
+        bottom_bar_dia_mm=16,
+        stirrup_legs=2,
+        stirrup_dia_mm=8,
+        stirrup_spacing_m=0.15,
+    )
+    res_blank = calculate_project_boq([beam_blank], mix)
+    res_explicit = calculate_project_boq([beam_explicit], beam_default_mix)
+    assert res_blank == res_explicit
+
+    # Negative beam cover clamps to 0.0 mm
+    res_neg_cover = calculate_project_boq(
+        [beam_explicit],
+        MixConfig(mode="nominal_m20", concrete_grade="M25", steel_grade="Fe500", beam_cover_mm=-5.0),
+    )
+    res_zero_cover = calculate_project_boq(
+        [beam_explicit],
+        MixConfig(mode="nominal_m20", concrete_grade="M25", steel_grade="Fe500", beam_cover_mm=0.0),
+    )
+    assert res_neg_cover == res_zero_cover
+
+
+def test_compact_imperial_and_unicode_dash_parsing() -> None:
+    assert parse_length_to_meters("1'6\"") == pytest.approx(0.4572, abs=1e-9)
+    assert parse_length_to_meters("10\u2032\u20136\u2033") == pytest.approx(3.2004, abs=1e-9)
+    assert parse_length_to_meters("10\u2032\u20146\u2033") == pytest.approx(3.2004, abs=1e-9)
+    assert parse_length_to_meters("10\u20186\u201c") == pytest.approx(3.2004, abs=1e-9)
+    assert parse_length_to_meters("\u22125.0") == 0.0
+
+
+def test_ieee754_exact_multiple_bar_count_epsilon() -> None:
+    mix = MixConfig(mode="nominal_m20", concrete_grade="M25", steel_grade="Fe500")
+    # 1.2 / 0.2 == 5.999999999999999 -> must yield 7 bars (not 6)
+    # 1.4 / 0.2 == 6.999999999999999 -> must yield 8 bars (not 7)
+    slab = MemberInput(
+        id="SLAB_EPS",
+        member_type="slab",
+        subtype="two_way",
+        qty=1,
+        lx_m=1.2,
+        ly_m=1.4,
+        thickness_m=0.15,
+        main_bar_dia_mm=10,
+        main_spacing_m=0.2,
+        dist_bar_dia_mm=8,
+        dist_spacing_m=0.2,
+    )
+    # 0.6 / 0.1 == 5.999999999999999 -> must yield 7 stirrups (not 6)
+    beam = MemberInput(
+        id="BEAM_EPS",
+        member_type="beam",
+        qty=1,
+        width_m=0.23,
+        depth_m=0.4,
+        length_m=0.6,
+        slab_thickness_m=0.15,
+        top_bar_count=2,
+        top_bar_dia_mm=12,
+        bottom_bar_count=2,
+        bottom_bar_dia_mm=12,
+        stirrup_legs=2,
+        stirrup_dia_mm=8,
+        stirrup_spacing_m=0.1,
+    )
+    res = calculate_project_boq([slab, beam], mix)
+    slab_lines = {line.mark: line.count for line in res.members[0].bbs_lines}
+    beam_lines = {line.mark: line.count for line in res.members[1].bbs_lines}
+    assert slab_lines["main"] == 8
+    assert slab_lines["dist"] == 7
+    assert beam_lines["stirrup_2L"] == 7
+
+
+def test_unit_suffixed_spacing_sunk_chair_gate_and_tall_col_unconf_warning() -> None:
+    mix = MixConfig(mode="nominal_m20", concrete_grade="M25", steel_grade="Fe500")
+    beam_suffixed = MemberInput(
+        id="B_SUF",
+        member_type="beam",
+        qty=1,
+        width_m=0.23,
+        depth_m=0.4,
+        length_m=4.0,
+        slab_thickness_m=0.15,
+        top_bar_count=2,
+        top_bar_dia_mm=12,
+        bottom_bar_count=3,
+        bottom_bar_dia_mm=12,
+        stirrup_legs=2,
+        stirrup_dia_mm=8,
+        stirrup_spacing_m="150mm",
+    )
+    beam_inch = MemberInput(
+        id="B_INCH",
+        member_type="beam",
+        qty=1,
+        width_m=0.23,
+        depth_m=0.4,
+        length_m=4.0,
+        slab_thickness_m=0.15,
+        top_bar_count=2,
+        top_bar_dia_mm=12,
+        bottom_bar_count=3,
+        bottom_bar_dia_mm=12,
+        stirrup_legs=2,
+        stirrup_dia_mm=8,
+        stirrup_spacing_m='6"',
+    )
+    col_suffixed = MemberInput(
+        id="C_SUF",
+        member_type="column",
+        qty=1,
+        width_m=0.3,
+        depth_m=0.45,
+        height_m=3.2,
+        primary_bar_count=6,
+        primary_bar_dia_mm=16,
+        tie_dia_mm=8,
+        tie_conf_spacing_m="100mm",
+        tie_unconf_spacing_m="200mm",
+    )
+    sunk_no_chair = MemberInput(
+        id="SUNK_0",
+        member_type="slab",
+        subtype="sunk",
+        qty=1,
+        lx_m=3.0,
+        ly_m=2.0,
+        thickness_m=0.125,
+        drop_depth_m=0.3,
+        wall_thick_m=0.15,
+        chair_dia_mm=0,
+        chair_rate_per_m2=0.0,
+        main_bar_dia_mm=8,
+        main_spacing_m="150mm",
+        dist_bar_dia_mm=8,
+        dist_spacing_m="200mm",
+    )
+    tall_col_no_unconf = MemberInput(
+        id="COL_NO_UNCONF",
+        member_type="column",
+        qty=1,
+        width_m=0.3,
+        depth_m=0.45,
+        height_m=3.2,
+        primary_bar_count=6,
+        primary_bar_dia_mm=16,
+        tie_dia_mm=8,
+        tie_conf_spacing_m=0.1,
+        tie_unconf_spacing_m=0.0,
+    )
+    res = calculate_project_boq([beam_suffixed, beam_inch, col_suffixed, sunk_no_chair, tall_col_no_unconf], mix)
+    assert res.members[0].warnings == []
+    assert res.members[0].bbs_lines[2].count == 27
+    assert res.members[1].warnings == []
+    assert res.members[1].bbs_lines[2].count == 27
+    assert res.members[2].warnings == []
+    assert res.members[2].bbs_lines[1].count == 22
+    assert res.members[3].warnings == []
+    assert [line.mark for line in res.members[3].bbs_lines] == ["main", "dist"]
+    assert "INVALID_SPACING_OR_DIA" in res.members[4].warnings
