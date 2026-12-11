@@ -166,6 +166,55 @@ class TestSplitBaySizes:
         assert out[2].width == "230x450mm"
         assert out[2].depth_or_thick == "500mm"
 
+    def test_splits_per_part_dual_unit_bay_and_trailing_feet_primes(self) -> None:
+        rows = [
+            _make_row(
+                row_id="dual_bay",
+                element_type=ElementType.SLAB,
+                mark="S_DUAL",
+                span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
+                breadth="",
+                source_unit="m",
+            ),
+            _make_row(
+                row_id="ft_trailing",
+                element_type=ElementType.SLAB,
+                mark="S_FT",
+                span_or_length="12 x 10'",
+                breadth="",
+                source_unit="ft_in",
+            ),
+            _make_row(
+                row_id="unicode_primes",
+                element_type=ElementType.SLAB,
+                mark="S_PRIME",
+                span_or_length="12 x 10\u2032",
+                breadth="",
+                source_unit="ft_in",
+            ),
+            _make_row(
+                row_id="unicode_inches",
+                element_type=ElementType.BEAM,
+                mark="B_PRIME",
+                width="9 x 18\u2033",
+                depth_or_thick="",
+                source_unit="ft_in",
+            ),
+        ]
+        out = split_bay_sizes(rows)
+
+        assert out[0].span_or_length == "4.5m (14'-9\")"
+        assert out[0].breadth == "3.2m (10'-6\")"
+
+        assert out[1].span_or_length == "12'"
+        assert out[1].breadth == "10'"
+
+        assert out[2].span_or_length == "12'"
+        assert out[2].breadth == "10'"
+
+        assert out[3].width == '9"'
+        assert out[3].depth_or_thick == '18"'
+
 
 class TestResolveConditionalAndDualUnits:
     def test_dual_unit_matching_and_conflict_flagging(self) -> None:
@@ -196,6 +245,43 @@ class TestResolveConditionalAndDualUnits:
         assert resolved[1].source_unit == "mm"
         assert resolved[1].raw_metadata.get("dual_unit_conflict") is True
         assert len(warnings) >= 1
+
+    def test_per_part_dual_unit_bay_split_and_direct_resolve(self) -> None:
+        bay_row = _make_row(
+            row_id="bay_split",
+            element_type=ElementType.SLAB,
+            mark="S_BAY",
+            depth_or_thick="150mm",
+            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
+            breadth="",
+            source_unit="m",
+        )
+        split_out = split_bay_sizes([bay_row])
+        resolved_split, warnings_split = resolve_conditional_and_dual_units(split_out)
+        assert resolved_split[0].span_or_length == "4.5m"
+        assert resolved_split[0].breadth == "3.2m"
+        assert resolved_split[0].source_unit == "m"
+        assert not resolved_split[0].raw_metadata.get("dual_unit_conflict")
+        assert resolved_split[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx(4.5, rel=1e-6)
+        assert resolved_split[0].raw_metadata["normalized_m"]["breadth"] == pytest.approx(3.2, rel=1e-6)
+        assert warnings_split == []
+
+        # Direct call without prior split_bay_sizes (e.g. when breadth is already populated)
+        direct_row = _make_row(
+            row_id="bay_direct",
+            element_type=ElementType.SLAB,
+            mark="S_DIRECT",
+            depth_or_thick="150mm",
+            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
+            breadth="3.2m",
+            source_unit="m",
+        )
+        resolved_direct, warnings_direct = resolve_conditional_and_dual_units([direct_row])
+        assert resolved_direct[0].span_or_length == "4.5m x 3.2m"
+        assert resolved_direct[0].source_unit == "m"
+        assert not resolved_direct[0].raw_metadata.get("dual_unit_conflict")
+        assert resolved_direct[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx([4.5, 3.2], rel=1e-6)
+        assert warnings_direct == []
 
         assert resolved[2].source_unit == "ft_in"
         assert resolved[2].width == '9"'
@@ -312,6 +398,43 @@ class TestResolveConditionalAndDualUnits:
 
         assert resolved[1].raw_metadata.get("dual_unit_conflict") is True
         assert len(warnings) >= 1
+
+    def test_per_part_dual_unit_bay_split_and_direct_resolve(self) -> None:
+        bay_row = _make_row(
+            row_id="bay_split",
+            element_type=ElementType.SLAB,
+            mark="S_BAY",
+            depth_or_thick="150mm",
+            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
+            breadth="",
+            source_unit="m",
+        )
+        split_out = split_bay_sizes([bay_row])
+        resolved_split, warnings_split = resolve_conditional_and_dual_units(split_out)
+        assert resolved_split[0].span_or_length == "4.5m"
+        assert resolved_split[0].breadth == "3.2m"
+        assert resolved_split[0].source_unit == "m"
+        assert not resolved_split[0].raw_metadata.get("dual_unit_conflict")
+        assert resolved_split[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx(4.5, rel=1e-6)
+        assert resolved_split[0].raw_metadata["normalized_m"]["breadth"] == pytest.approx(3.2, rel=1e-6)
+        assert warnings_split == []
+
+        # Direct call without prior split_bay_sizes (e.g. when breadth is already populated)
+        direct_row = _make_row(
+            row_id="bay_direct",
+            element_type=ElementType.SLAB,
+            mark="S_DIRECT",
+            depth_or_thick="150mm",
+            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
+            breadth="3.2m",
+            source_unit="m",
+        )
+        resolved_direct, warnings_direct = resolve_conditional_and_dual_units([direct_row])
+        assert resolved_direct[0].span_or_length == "4.5m x 3.2m"
+        assert resolved_direct[0].source_unit == "m"
+        assert not resolved_direct[0].raw_metadata.get("dual_unit_conflict")
+        assert resolved_direct[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx([4.5, 3.2], rel=1e-6)
+        assert warnings_direct == []
 
 
 class TestLinkCrossDocumentRows:
@@ -464,6 +587,35 @@ class TestLinkCrossDocumentRows:
         assert s_out.status_flag == StatusFlag.SCHEDULE_ONLY
         assert p_out.status_flag == StatusFlag.PLAN_TAG_ONLY
         assert len(warnings_b) >= 1
+
+    def test_mixed_unit_plan_to_schedule_merge_preserves_plan_unit_scale(self) -> None:
+        sched = _make_row(
+            row_id="sched_cm_mm",
+            source_file="schedules.pdf",
+            sheet_role=SheetRole.SCHEDULE,
+            element_type=ElementType.BEAM,
+            mark="B1",
+            width="230mm",
+            depth_or_thick="450mm",
+            span_or_length="",
+            source_unit="mm",
+        )
+        plan = _make_row(
+            row_id="plan_cm",
+            source_file="framing_cm.pdf",
+            sheet_role=SheetRole.FRAMING_PLAN,
+            element_type=ElementType.BEAM,
+            mark="B1",
+            span_or_length="450",
+            source_unit="cm",
+            plan_count="2",
+            status_flag=StatusFlag.PLAN_TAG_ONLY,
+        )
+        linked, _ = link_cross_document_rows([sched, plan])
+        assert len(linked) == 1
+        merged = linked[0]
+        assert merged.source_unit == "mm"
+        assert merged.span_or_length == "450 cm"
 
 
 class TestNormalizeStage2A:

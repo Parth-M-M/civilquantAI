@@ -62,7 +62,7 @@ _BAY_PREFIX_RE = re.compile(
     r"""^\s*(?:BAY|PANEL|SIZE|SPAN|DIMS?|DIMENSIONS?)\s*[:=-]\s*""",
     re.IGNORECASE,
 )
-_TRAILING_DIM_UNIT_RE = re.compile(r"""(mm|cm|m|ft|in|")\s*$""", re.IGNORECASE)
+_TRAILING_DIM_UNIT_RE = re.compile(r"""(mm|cm|m|ft|in|['"])\s*$""", re.IGNORECASE)
 
 _TYPICAL_MARK_HINT_RE = re.compile(
     r"""\btyp(?:ical)?\.?\b|\b\d+\s*nos?\.?\b""",
@@ -119,6 +119,46 @@ def _normalize_dashes(text: str) -> str:
     )
 
 
+def _normalize_primes(text: str) -> str:
+    return (
+        text.replace("\u2032", "'")
+        .replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u2033", '"')
+        .replace("\u201d", '"')
+        .replace("\u201c", '"')
+    )
+
+
+def _split_outside_parens(text: str) -> list[str]:
+    """Split dimension expressions on x / × / * only outside parentheses."""
+    parts: list[str] = []
+    depth = 0
+    last = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+            i += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+        elif depth == 0 and ch in {"x", "X", "\u00d7", "*"}:
+            parts.append(text[last:i].strip())
+            i += 1
+            while i < n and text[i].isspace():
+                i += 1
+            last = i
+        else:
+            i += 1
+    tail = text[last:].strip()
+    if tail or parts:
+        parts.append(tail)
+    return [p for p in parts if p]
+
+
 def _normalize_unit_name(raw_unit: str | None) -> str | None:
     if not isinstance(raw_unit, str) or not raw_unit.strip():
         return None
@@ -149,13 +189,23 @@ def _next_unique_row_id(base_id: str, seen_ids: set[str]) -> str:
 def _detect_cell_primary_unit(cell: str) -> str | None:
     if not isinstance(cell, str) or not cell.strip():
         return None
-    m_paren = _PAREN_PAIR_RE.match(cell.strip())
-    if m_paren and re.search(r"\d", m_paren.group(2)):
-        parsed = parse_dual_unit_cell(cell)
+    normalized = _normalize_primes(cell.strip())
+    outer_parts = _split_outside_parens(normalized)
+    if len(outer_parts) > 1 and any(
+        (m_part := _PAREN_PAIR_RE.match(p)) and re.search(r"\d", m_part.group(2))
+        for p in outer_parts
+    ):
+        for part in outer_parts:
+            tag = _detect_cell_primary_unit(part)
+            if tag is not None:
+                return tag
+    m_paren = _PAREN_PAIR_RE.match(normalized)
+    if m_paren and "(" not in m_paren.group(1) and re.search(r"\d", m_paren.group(2)):
+        parsed = parse_dual_unit_cell(normalized)
         for item in parsed:
             if item.is_valid and item.unit:
                 return item.unit
-    return detect_unit_tag(cell)
+    return detect_unit_tag(normalized)
 
 
 def _lookup_sheet_default(
@@ -333,7 +383,7 @@ def expand_grouped_marks(rows: list[InternalRowState]) -> list[InternalRowState]
 
 
 def _propagate_trailing_unit(parts: list[str]) -> list[str]:
-    cleaned = [p.strip() for p in parts]
+    cleaned = [_normalize_primes(p).strip() for p in parts]
     if not cleaned:
         return cleaned
     m_unit = _TRAILING_DIM_UNIT_RE.search(cleaned[-1])
@@ -343,8 +393,8 @@ def _propagate_trailing_unit(parts: list[str]) -> list[str]:
     propagated: list[str] = []
     for part in cleaned:
         if part and detect_unit_tag(part) is None and re.fullmatch(r"\d+(?:\.\d+)?", part):
-            if unit_tok == '"':
-                propagated.append(f'{part}"')
+            if unit_tok in {'"', "'"}:
+                propagated.append(f"{part}{unit_tok}")
             else:
                 propagated.append(f"{part} {unit_tok}")
         else:
@@ -355,21 +405,41 @@ def _propagate_trailing_unit(parts: list[str]) -> list[str]:
 def _split_packed_dimensions(raw: str) -> list[str] | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
-    cleaned = _BAY_PREFIX_RE.sub("", raw.strip())
+    cleaned = _normalize_primes(_BAY_PREFIX_RE.sub("", raw.strip()))
 
     m_paren = _PAREN_PAIR_RE.match(cleaned)
-    if m_paren and re.search(r"\d", m_paren.group(2)):
+    if (
+        m_paren
+        and "(" not in m_paren.group(1)
+        and ")" not in m_paren.group(1)
+        and re.search(r"\d", m_paren.group(2))
+    ):
         prim_parts = [p.strip() for p in _MULTI_DIM_SPLIT_RE.split(m_paren.group(1)) if p.strip()]
         sec_parts = [p.strip() for p in _MULTI_DIM_SPLIT_RE.split(m_paren.group(2)) if p.strip()]
         if len(prim_parts) in {2, 3} and len(sec_parts) == len(prim_parts):
             prim_parts = _propagate_trailing_unit(prim_parts)
             sec_parts = _propagate_trailing_unit(sec_parts)
             return [f"{p} ({s})" for p, s in zip(prim_parts, sec_parts)]
-        return None
+        if len(prim_parts) < 2 or len(sec_parts) > 1:
+            return None
 
-    parts = [p.strip() for p in _MULTI_DIM_SPLIT_RE.split(cleaned) if p.strip()]
-    if len(parts) in {2, 3}:
-        return _propagate_trailing_unit(parts)
+    parts = _split_outside_parens(cleaned)
+    if len(parts) in {2, 3} and all(re.search(r"\d", p) for p in parts):
+        prim_extracted: list[str] = []
+        sec_extracted: list[str | None] = []
+        for part in parts:
+            m_part = _PAREN_PAIR_RE.match(part)
+            if m_part and "(" not in m_part.group(1) and re.search(r"\d", m_part.group(2)):
+                prim_extracted.append(m_part.group(1).strip())
+                sec_extracted.append(m_part.group(2).strip())
+            else:
+                prim_extracted.append(part)
+                sec_extracted.append(None)
+        prim_propagated = _propagate_trailing_unit(prim_extracted)
+        return [
+            f"{prim} ({sec})" if sec is not None else prim
+            for prim, sec in zip(prim_propagated, sec_extracted)
+        ]
     return None
 
 
@@ -519,6 +589,38 @@ def _resolve_slab_thickness_for_beam(
     return None
 
 
+def _apply_dual_unit_resolution(
+    copy_row: InternalRowState,
+    field_name: str,
+    raw_val: str,
+    formatted_val: str,
+    parsed_list: list[ParsedDimension],
+    explicit_field_units: Counter[str],
+    normalized_m: dict[str, Any],
+    warnings: list[str],
+) -> None:
+    """Record resolved primary value, dual-unit raw history, conflicts, and SI meters."""
+    dual_raw_map = dict(copy_row.raw_metadata.get("dual_unit_raw") or {})
+    dual_raw_map[field_name] = raw_val
+    copy_row.raw_metadata["dual_unit_raw"] = dual_raw_map
+
+    if any(d.needs_review or not d.is_valid for d in parsed_list):
+        copy_row.raw_metadata["dual_unit_conflict"] = True
+        warnings.append(
+            f"Dual-unit mismatch on {copy_row.row_id}.{field_name}: {raw_val!r}"
+        )
+
+    setattr(copy_row, field_name, formatted_val)
+    for d in parsed_list:
+        if d.unit:
+            explicit_field_units[d.unit] += 1
+    valid_meters = [d.value_m for d in parsed_list if d.is_valid]
+    if len(valid_meters) == 1:
+        normalized_m[field_name] = valid_meters[0]
+    elif len(valid_meters) > 1:
+        normalized_m[field_name] = valid_meters
+
+
 def resolve_conditional_and_dual_units(
     rows: list[InternalRowState],
     sheet_defaults: dict[tuple[str, int], dict[str, str]] | None = None,
@@ -553,37 +655,72 @@ def resolve_conditional_and_dual_units(
             if not raw_val:
                 continue
 
-            m_paren = _PAREN_PAIR_RE.match(raw_val)
-            if m_paren and re.search(r"\d", m_paren.group(2)):
-                parsed_list = parse_dual_unit_cell(raw_val)
+            normalized_val = _normalize_primes(raw_val)
+            m_paren = _PAREN_PAIR_RE.match(normalized_val)
+            is_whole_paren = False
+            if (
+                m_paren
+                and "(" not in m_paren.group(1)
+                and ")" not in m_paren.group(1)
+                and re.search(r"\d", m_paren.group(2))
+            ):
+                prim_chunks = [p for p in _MULTI_DIM_SPLIT_RE.split(m_paren.group(1)) if p.strip()]
+                sec_chunks = [p for p in _MULTI_DIM_SPLIT_RE.split(m_paren.group(2)) if p.strip()]
+                is_whole_paren = len(prim_chunks) == 1 or len(sec_chunks) > 1
+
+            if is_whole_paren and m_paren is not None:
+                parsed_list = parse_dual_unit_cell(normalized_val)
                 if parsed_list:
-                    dual_raw_map = dict(copy_row.raw_metadata.get("dual_unit_raw") or {})
-                    dual_raw_map[field_name] = raw_val
-                    copy_row.raw_metadata["dual_unit_raw"] = dual_raw_map
-
-                    has_conflict = any(d.needs_review or not d.is_valid for d in parsed_list)
-                    if has_conflict:
-                        copy_row.raw_metadata["dual_unit_conflict"] = True
-                        warnings.append(
-                            f"Dual-unit mismatch on {copy_row.row_id}.{field_name}: {raw_val!r}"
-                        )
-
-                    primary_text = m_paren.group(1).strip()
-                    setattr(
-                        copy_row,
-                        field_name,
-                        _format_primary_from_dual(primary_text, parsed_list),
+                    _apply_dual_unit_resolution(
+                        copy_row=copy_row,
+                        field_name=field_name,
+                        raw_val=raw_val,
+                        formatted_val=_format_primary_from_dual(
+                            m_paren.group(1).strip(), parsed_list
+                        ),
+                        parsed_list=parsed_list,
+                        explicit_field_units=explicit_field_units,
+                        normalized_m=normalized_m,
+                        warnings=warnings,
                     )
-                    if parsed_list[0].unit:
-                        explicit_field_units[parsed_list[0].unit] += 1
-                    valid_meters = [d.value_m for d in parsed_list if d.is_valid]
-                    if len(valid_meters) == 1:
-                        normalized_m[field_name] = valid_meters[0]
-                    elif len(valid_meters) > 1:
-                        normalized_m[field_name] = valid_meters
                     continue
 
-            tag = detect_unit_tag(raw_val)
+            outer_parts = _split_outside_parens(normalized_val)
+            if len(outer_parts) > 1 and any(
+                (m_part := _PAREN_PAIR_RE.match(p)) and re.search(r"\d", m_part.group(2))
+                for p in outer_parts
+            ):
+                all_parsed: list[ParsedDimension] = []
+                formatted_parts: list[str] = []
+                for part in outer_parts:
+                    m_part = _PAREN_PAIR_RE.match(part)
+                    if m_part and "(" not in m_part.group(1) and re.search(r"\d", m_part.group(2)):
+                        part_parsed = parse_dual_unit_cell(part)
+                        if part_parsed:
+                            all_parsed.extend(part_parsed)
+                            formatted_parts.append(
+                                _format_primary_from_dual(m_part.group(1).strip(), part_parsed)
+                            )
+                            continue
+                    single_parsed = parse_dimension_preserving_unit(part)
+                    if single_parsed.is_valid:
+                        all_parsed.append(single_parsed)
+                    formatted_parts.append(part)
+
+                if all_parsed:
+                    _apply_dual_unit_resolution(
+                        copy_row=copy_row,
+                        field_name=field_name,
+                        raw_val=raw_val,
+                        formatted_val=" x ".join(formatted_parts),
+                        parsed_list=all_parsed,
+                        explicit_field_units=explicit_field_units,
+                        normalized_m=normalized_m,
+                        warnings=warnings,
+                    )
+                    continue
+
+            tag = detect_unit_tag(normalized_val)
             if tag is not None:
                 explicit_field_units[tag] += 1
 
@@ -748,6 +885,8 @@ def _merge_schedule_with_plans(
             for plan in plan_group:
                 candidate = getattr(plan, field_name).strip()
                 if candidate:
+                    if field_name in _DIM_FIELDS:
+                        candidate = _ensure_unit_token(candidate, plan.source_unit)
                     setattr(merged, field_name, candidate)
                     break
 

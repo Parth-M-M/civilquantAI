@@ -411,3 +411,72 @@ class TestAdditionalEdgeCasesAndPrecedence:
         assert empty.flagged_row_ids == []
         assert empty.is_code_warnings == []
         assert empty.summary["total_rows"] == 0
+
+    def test_cross_file_dim_conflict_escalates_to_review_dimension(self) -> None:
+        row = _make_row(
+            row_id="xf_conflict",
+            element_type=ElementType.BEAM,
+            width="230mm",
+            depth_or_thick="450mm",
+            span_or_length="4.5m",
+            breadth="",
+            status_flag=StatusFlag.OK,
+            raw_metadata={"cross_file_dim_conflict": True},
+        )
+        result = validate_stage2a_rows([row])
+        out = result.rows[0]
+        assert out.status_flag == StatusFlag.REVIEW_DIMENSION
+        assert out.manual_review_status == "NEEDS_HUMAN_REVIEW"
+        assert "xf_conflict" in result.flagged_row_ids
+        assert any(
+            iss.row_id == "xf_conflict"
+            and iss.code == "CROSS_FILE_DIM_CONFLICT"
+            and iss.severity == "WARNING"
+            and iss.field_name == "dimension"
+            for iss in result.issues
+        )
+        assert any("CROSS_FILE_DIM_CONFLICT" in r for r in out.raw_metadata["review_reasons"])
+
+    @pytest.mark.parametrize("bad_dim", ["0'-0\"", "-1'-6\""])
+    def test_non_positive_compound_imperial_flags_review_dimension_not_unit(
+        self, bad_dim: str
+    ) -> None:
+        row = _make_row(
+            row_id="imp_nonpos",
+            element_type=ElementType.SLAB,
+            depth_or_thick='6"',
+            span_or_length=bad_dim,
+            breadth="10'-0\"",
+            source_unit="ft_in",
+        )
+        result = validate_stage2a_rows([row])
+        out = result.rows[0]
+        assert out.status_flag == StatusFlag.REVIEW_DIMENSION
+        assert any(iss.code == "DIMENSION_NON_POSITIVE" for iss in result.issues)
+        assert not any(iss.code == "UNIT_UNPARSEABLE" for iss in result.issues)
+
+    @pytest.mark.parametrize(
+        "preflag",
+        [StatusFlag.REVIEW_GRADE, StatusFlag.REVIEW_UNIT, StatusFlag.REVIEW_DIMENSION],
+    )
+    def test_preflagged_row_passing_bounds_synthesizes_issue_and_reason(
+        self, preflag: StatusFlag
+    ) -> None:
+        row = _make_row(
+            row_id=f"pre_{preflag.value}",
+            element_type=ElementType.BEAM,
+            width="230mm",
+            depth_or_thick="450mm",
+            span_or_length="4500mm",
+            breadth="",
+            concrete_grade="M25",
+            status_flag=preflag,
+        )
+        result = validate_stage2a_rows([row])
+        out = result.rows[0]
+        assert out.status_flag == preflag
+        assert out.manual_review_status == "NEEDS_HUMAN_REVIEW"
+        assert out.row_id in result.flagged_row_ids
+        assert any(iss.row_id == out.row_id for iss in result.issues)
+        reasons = out.raw_metadata.get("review_reasons") or []
+        assert len(reasons) >= 1

@@ -208,6 +208,29 @@ class TestZoomedCropHelper:
         assert img_missing is not None
         assert min(img_missing.shape[:2]) >= 512
 
+    def test_crop_oob_within_pad_margin_falls_back_to_full_page(self, tmp_path: Path) -> None:
+        page = _make_page(
+            tmp_path,
+            width_px=1200,
+            height_px=900,
+            mark_box=(100, 100, 200, 200),
+        )
+        # Outside [0, 1200] on the right, yet within pad_px=48 of x=1200
+        row_oob_right = _make_row(bbox_px=BBoxPx(x0=1210.0, y0=100.0, x1=1300.0, y1=180.0))
+        bytes_right = crop_row_region_png(row_oob_right, page, pad_px=48, target_min_edge=512)
+        img_right = cv2.imdecode(np.frombuffer(bytes_right, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert img_right is not None
+        assert img_right.shape[:2] == (900, 1200)
+        # Full page includes the red rectangle at (100, 100, 200, 200)
+        assert np.any(img_right[:, :, 2] > img_right[:, :, 0])
+
+        # Outside [0, 900] at the top, yet within pad_px=48 of y=0
+        row_oob_top = _make_row(bbox_px=BBoxPx(x0=100.0, y0=-100.0, x1=200.0, y1=-10.0))
+        bytes_top = crop_row_region_png(row_oob_top, page, pad_px=48, target_min_edge=512)
+        img_top = cv2.imdecode(np.frombuffer(bytes_top, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert img_top is not None
+        assert img_top.shape[:2] == (900, 1200)
+
 
 class TestAuditSelectionAndPatching:
     def test_audits_all_flagged_types_plus_deterministic_ok_sample(self, tmp_path: Path) -> None:
@@ -390,6 +413,49 @@ class TestAuditSelectionAndPatching:
         assert len(report.field_patches) == 5
         assert all(p.applied is False for p in report.field_patches)
 
+    def test_hallucinated_method_name_does_not_leak_bound_method_repr(
+        self, tmp_path: Path
+    ) -> None:
+        page = _make_page(tmp_path)
+        row = _make_row(row_id="r_method_leak", status_flag=StatusFlag.REVIEW_DIMENSION)
+        validation = _make_validation([row])
+        pages = {("schedules.pdf", 1): page}
+
+        def handler(
+            prompt: str, image_bytes: bytes, schema_name: str, metadata: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {
+                "field_patches": [
+                    {
+                        "field_name": "to_csv_dict",
+                        "old_value": "",
+                        "new_value": "bad",
+                        "reason": "Hallucinated method name",
+                        "confidence": 0.99,
+                    },
+                    {
+                        "field_name": "model_dump",
+                        "old_value": "fallback_old",
+                        "new_value": "bad2",
+                        "reason": "Hallucinated method name 2",
+                        "confidence": 0.99,
+                    },
+                ],
+                "is_code_warnings": [],
+            }
+
+        gw = _RecordingVerifierGateway(handler)
+        out_rows, report = verify_rows_stage2b([row], validation, pages, vlm_gateway=gw)
+
+        assert len(report.field_patches) == 2
+        for fp in report.field_patches:
+            assert fp.applied is False
+            assert "<bound method" not in fp.old_value
+        assert report.field_patches[0].old_value == ""
+        assert report.field_patches[1].old_value == "fallback_old"
+        for stored in out_rows[0].raw_metadata["ai_patches"]:
+            assert "<bound method" not in stored["old_value"]
+
 
 class TestOfflineAndFailureDegradation:
     def test_offline_skipped_when_gateway_is_none_preserves_warnings(
@@ -527,4 +593,29 @@ class TestOfflineAndFailureDegradation:
         assert empty_rep.verifier_status == "COMPLETED"
         assert empty_rep.is_code_warnings == ["IS 456 note"]
         assert empty_rep.audit_sample_size == 0
+
+    def test_unsampled_ok_rows_keep_pending_across_mid_run_failure(
+        self, tmp_path: Path
+    ) -> None:
+        page = _make_page(tmp_path)
+        ok_before = _make_row(row_id="ok_before", status_flag=StatusFlag.OK)
+        flagged_fail = _make_row(row_id="flagged_fail", status_flag=StatusFlag.REVIEW_DIMENSION)
+        ok_after = _make_row(row_id="ok_after", status_flag=StatusFlag.OK)
+        rows = [ok_before, flagged_fail, ok_after]
+        validation = _make_validation(rows, flagged_row_ids=["flagged_fail"])
+        pages = {("schedules.pdf", 1): page}
+
+        def handler(
+            prompt: str, image_bytes: bytes, schema_name: str, metadata: dict[str, Any]
+        ) -> dict[str, Any]:
+            raise AllAiSlotsFailedError("Down")
+
+        gw = _RecordingVerifierGateway(handler)
+        out_rows, report = verify_rows_stage2b(
+            rows, validation, pages, vlm_gateway=gw, sample_rate=0.0
+        )
+        assert report.verifier_status == "OFFLINE_SKIPPED"
+        assert out_rows[0].verifier_status == "PENDING"
+        assert out_rows[1].verifier_status == "OFFLINE_SKIPPED"
+        assert out_rows[2].verifier_status == "PENDING"
 

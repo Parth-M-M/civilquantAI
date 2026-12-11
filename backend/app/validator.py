@@ -103,6 +103,24 @@ _PRESERVED_FLAG_CODES: dict[StatusFlag, tuple[str, str]] = {
     ),
 }
 
+_PREFLAGGED_FALLBACK_CODES: dict[StatusFlag, tuple[str, str, str]] = {
+    StatusFlag.REVIEW_GRADE: (
+        "REVIEW_GRADE",
+        "concrete_grade",
+        "Row was pre-flagged for concrete grade review in an earlier stage.",
+    ),
+    StatusFlag.REVIEW_UNIT: (
+        "REVIEW_UNIT",
+        "source_unit",
+        "Row was pre-flagged for unit review in an earlier stage.",
+    ),
+    StatusFlag.REVIEW_DIMENSION: (
+        "REVIEW_DIMENSION",
+        "dimension",
+        "Row was pre-flagged for dimension review in an earlier stage.",
+    ),
+}
+
 _DIM_FIELDS: tuple[str, ...] = ("width", "depth_or_thick", "span_or_length", "breadth")
 
 _KNOWN_SOURCE_UNITS: frozenset[str] = frozenset(
@@ -139,6 +157,10 @@ _CONCRETE_GRADE_RE = re.compile(r"\bM\s*[- ]?\s*(\d+(?:\.\d+)?)\b", re.IGNORECAS
 _PAREN_DUAL_RE = re.compile(r"^\s*(.+?)\s*\(([^()]*\d[^()]*)\)\s*$")
 _EXPLICIT_UNIT_NUM_RE = re.compile(
     r"""^\s*[+-]?\d+(?:\.\d+)?\s*(?:mm|cm|m|ft|feet|foot|in|inch|inches|['"])\s*$""",
+    re.IGNORECASE,
+)
+_COMPOUND_FT_IN_RE = re.compile(
+    r"""^\s*[+-]?\d+(?:\.\d+)?\s*(?:'|ft|feet|foot)\s*(?:[-\s]*\d+(?:\.\d+)?(?:\s*[-\s]\s*\d+\s*/\s*\d+|\s*/\s*\d+)?\s*(?:"|in|inch|inches)?)?\s*$""",
     re.IGNORECASE,
 )
 _BARE_NUM_RE = re.compile(r"^\s*[+-]?\d+(?:\.\d+)?\s*$")
@@ -266,6 +288,18 @@ def _check_dimensions_and_units(
             )
         )
 
+    if row.raw_metadata.get("cross_file_dim_conflict") is True:
+        candidate_flags.add(StatusFlag.REVIEW_DIMENSION)
+        row_issues.append(
+            ValidationIssue(
+                row_id=row.row_id,
+                code="CROSS_FILE_DIM_CONFLICT",
+                severity="WARNING",
+                field_name="dimension",
+                message="Cross-file dimension mismatch flagged between schedule and plan.",
+            )
+        )
+
     bounds_map = ELEMENT_DIMENSION_BOUNDS_MM[row.element_type]
     default_unit = row.source_unit.strip() if _is_known_source_unit(row.source_unit) else None
 
@@ -324,11 +358,7 @@ def _check_dimensions_and_units(
             _check_parsed_bounds(row, field_name, parsed, bounds, row_issues, candidate_flags)
             continue
 
-        is_non_positive_with_valid_unit = bool(
-            _EXPLICIT_UNIT_NUM_RE.match(normalized)
-            or (_BARE_NUM_RE.match(normalized) and default_unit is not None)
-        )
-        if is_non_positive_with_valid_unit:
+        if _is_non_positive_with_valid_unit(normalized, default_unit):
             candidate_flags.add(StatusFlag.REVIEW_DIMENSION)
             row_issues.append(
                 ValidationIssue(
@@ -357,6 +387,22 @@ def _check_dimensions_and_units(
             )
 
 
+def _is_non_positive_with_valid_unit(normalized: str, default_unit: str | None) -> bool:
+    if _EXPLICIT_UNIT_NUM_RE.match(normalized):
+        return True
+    if _BARE_NUM_RE.match(normalized) and default_unit is not None:
+        return True
+    stripped = normalized.lstrip()
+    if stripped.startswith(("-", "+")):
+        candidate = stripped[1:].lstrip()
+        if parse_dimension_preserving_unit(candidate, default_unit=default_unit).is_valid:
+            return True
+    if _COMPOUND_FT_IN_RE.match(stripped):
+        probe = re.sub(r"\d+(?:\.\d+)?", "1", stripped, count=1)
+        return parse_dimension_preserving_unit(probe).is_valid
+    return False
+
+
 def _select_primary_flag(candidate_flags: set[StatusFlag]) -> StatusFlag:
     for flag in _STATUS_PRECEDENCE:
         if flag in candidate_flags:
@@ -379,10 +425,11 @@ def validate_stage2a_rows(rows: list[InternalRowState]) -> ValidationResult:
         row_issues: list[ValidationIssue] = []
         candidate_flags: set[StatusFlag] = set()
 
-        if row.status_flag != StatusFlag.OK:
-            candidate_flags.add(row.status_flag)
-            if row.status_flag in _PRESERVED_FLAG_CODES:
-                code, msg = _PRESERVED_FLAG_CODES[row.status_flag]
+        initial_flag = row.status_flag
+        if initial_flag != StatusFlag.OK:
+            candidate_flags.add(initial_flag)
+            if initial_flag in _PRESERVED_FLAG_CODES:
+                code, msg = _PRESERVED_FLAG_CODES[initial_flag]
                 row_issues.append(
                     ValidationIssue(
                         row_id=row.row_id,
@@ -398,6 +445,18 @@ def validate_stage2a_rows(rows: list[InternalRowState]) -> ValidationResult:
 
         primary_flag = _select_primary_flag(candidate_flags)
         row.status_flag = primary_flag
+
+        if primary_flag in _PREFLAGGED_FALLBACK_CODES and not row_issues:
+            code, field_name, msg = _PREFLAGGED_FALLBACK_CODES[primary_flag]
+            row_issues.append(
+                ValidationIssue(
+                    row_id=row.row_id,
+                    code=code,
+                    severity="WARNING",
+                    field_name=field_name,
+                    message=msg,
+                )
+            )
 
         if primary_flag == StatusFlag.OK:
             row.manual_review_status = "READY_FOR_REVIEW"

@@ -122,12 +122,14 @@ def crop_row_region_png(
     crop = image_bgr
 
     if row.bbox_px is not None:
-        x0 = max(0, int(math.floor(row.bbox_px.x0 - safe_pad)))
-        y0 = max(0, int(math.floor(row.bbox_px.y0 - safe_pad)))
-        x1 = min(w, int(math.ceil(row.bbox_px.x1 + safe_pad)))
-        y1 = min(h, int(math.ceil(row.bbox_px.y1 + safe_pad)))
-        if x1 > x0 and y1 > y0:
-            crop = image_bgr[y0:y1, x0:x1]
+        bbox = row.bbox_px
+        if bbox.x1 > 0 and bbox.x0 < w and bbox.y1 > 0 and bbox.y0 < h:
+            x0 = max(0, int(math.floor(bbox.x0 - safe_pad)))
+            y0 = max(0, int(math.floor(bbox.y0 - safe_pad)))
+            x1 = min(w, int(math.ceil(bbox.x1 + safe_pad)))
+            y1 = min(h, int(math.ceil(bbox.y1 + safe_pad)))
+            if x1 > x0 and y1 > y0:
+                crop = image_bgr[y0:y1, x0:x1]
 
     ch, cw = crop.shape[:2]
     current_min = min(ch, cw)
@@ -244,7 +246,7 @@ def _evaluate_and_apply_patches(
 
         if field_name in PATCHABLE_FIELDS:
             old_value = str(getattr(row, field_name))
-        elif hasattr(row, field_name):
+        elif field_name in InternalRowState.model_fields:
             old_value = str(getattr(row, field_name))
         else:
             old_value = str(item.get("old_value") or "").strip()
@@ -340,11 +342,11 @@ def verify_rows_stage2b(
     ai_failed = False
 
     for idx, row in enumerate(out_rows):
-        if ai_failed:
-            row.verifier_status = "OFFLINE_SKIPPED"
+        if idx not in audit_indices:
             continue
 
-        if idx not in audit_indices:
+        if ai_failed:
+            row.verifier_status = "OFFLINE_SKIPPED"
             continue
 
         page = pages_by_key.get((row.source_file, row.page_number))
