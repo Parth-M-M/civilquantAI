@@ -437,7 +437,7 @@ class TestAdditionalEdgeCasesAndPrecedence:
         )
         assert any("CROSS_FILE_DIM_CONFLICT" in r for r in out.raw_metadata["review_reasons"])
 
-    @pytest.mark.parametrize("bad_dim", ["0'-0\"", "-1'-6\""])
+    @pytest.mark.parametrize("bad_dim", ["0'-0\"", "-1'-6\"", "-0'-0\""])
     def test_non_positive_compound_imperial_flags_review_dimension_not_unit(
         self, bad_dim: str
     ) -> None:

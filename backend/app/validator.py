@@ -393,12 +393,13 @@ def _is_non_positive_with_valid_unit(normalized: str, default_unit: str | None) 
     if _BARE_NUM_RE.match(normalized) and default_unit is not None:
         return True
     stripped = normalized.lstrip()
-    if stripped.startswith(("-", "+")):
-        candidate = stripped[1:].lstrip()
-        if parse_dimension_preserving_unit(candidate, default_unit=default_unit).is_valid:
-            return True
-    if _COMPOUND_FT_IN_RE.match(stripped):
-        probe = re.sub(r"\d+(?:\.\d+)?", "1", stripped, count=1)
+    unsigned = stripped[1:].lstrip() if stripped.startswith(("-", "+")) else stripped
+    if stripped.startswith(("-", "+")) and parse_dimension_preserving_unit(
+        unsigned, default_unit=default_unit
+    ).is_valid:
+        return True
+    if _COMPOUND_FT_IN_RE.match(unsigned):
+        probe = re.sub(r"\d+(?:\.\d+)?", "1", unsigned, count=1)
         return parse_dimension_preserving_unit(probe).is_valid
     return False
 

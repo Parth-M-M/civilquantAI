@@ -246,43 +246,6 @@ class TestResolveConditionalAndDualUnits:
         assert resolved[1].raw_metadata.get("dual_unit_conflict") is True
         assert len(warnings) >= 1
 
-    def test_per_part_dual_unit_bay_split_and_direct_resolve(self) -> None:
-        bay_row = _make_row(
-            row_id="bay_split",
-            element_type=ElementType.SLAB,
-            mark="S_BAY",
-            depth_or_thick="150mm",
-            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
-            breadth="",
-            source_unit="m",
-        )
-        split_out = split_bay_sizes([bay_row])
-        resolved_split, warnings_split = resolve_conditional_and_dual_units(split_out)
-        assert resolved_split[0].span_or_length == "4.5m"
-        assert resolved_split[0].breadth == "3.2m"
-        assert resolved_split[0].source_unit == "m"
-        assert not resolved_split[0].raw_metadata.get("dual_unit_conflict")
-        assert resolved_split[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx(4.5, rel=1e-6)
-        assert resolved_split[0].raw_metadata["normalized_m"]["breadth"] == pytest.approx(3.2, rel=1e-6)
-        assert warnings_split == []
-
-        # Direct call without prior split_bay_sizes (e.g. when breadth is already populated)
-        direct_row = _make_row(
-            row_id="bay_direct",
-            element_type=ElementType.SLAB,
-            mark="S_DIRECT",
-            depth_or_thick="150mm",
-            span_or_length="4.5m (14'-9\") x 3.2m (10'-6\")",
-            breadth="3.2m",
-            source_unit="m",
-        )
-        resolved_direct, warnings_direct = resolve_conditional_and_dual_units([direct_row])
-        assert resolved_direct[0].span_or_length == "4.5m x 3.2m"
-        assert resolved_direct[0].source_unit == "m"
-        assert not resolved_direct[0].raw_metadata.get("dual_unit_conflict")
-        assert resolved_direct[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx([4.5, 3.2], rel=1e-6)
-        assert warnings_direct == []
-
         assert resolved[2].source_unit == "ft_in"
         assert resolved[2].width == '9"'
         assert resolved[2].depth_or_thick == '18"'
@@ -435,6 +398,24 @@ class TestResolveConditionalAndDualUnits:
         assert not resolved_direct[0].raw_metadata.get("dual_unit_conflict")
         assert resolved_direct[0].raw_metadata["normalized_m"]["span_or_length"] == pytest.approx([4.5, 3.2], rel=1e-6)
         assert warnings_direct == []
+
+    def test_split_outside_parens_does_not_split_alpha_words_like_max(self) -> None:
+        from app.normalizer import _split_outside_parens
+
+        assert _split_outside_parens('Max 150mm (6")') == ['Max 150mm (6")']
+        assert _split_outside_parens("4.5m x 3.2m") == ["4.5m", "3.2m"]
+        assert _split_outside_parens("230x450") == ["230", "450"]
+
+        row = _make_row(
+            row_id="max_label",
+            element_type=ElementType.SLAB,
+            mark="S_MAX",
+            span_or_length='Max 150mm (6")',
+            breadth="",
+        )
+        split_out = split_bay_sizes([row])
+        assert split_out[0].span_or_length == 'Max 150mm (6")'
+        assert split_out[0].breadth == ""
 
 
 class TestLinkCrossDocumentRows:

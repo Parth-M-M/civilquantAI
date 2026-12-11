@@ -146,6 +146,11 @@ def _split_outside_parens(text: str) -> list[str]:
             depth = max(0, depth - 1)
             i += 1
         elif depth == 0 and ch in {"x", "X", "\u00d7", "*"}:
+            prev_is_ascii_alpha = i > 0 and text[i - 1].isascii() and text[i - 1].isalpha()
+            next_is_ascii_alpha = i + 1 < n and text[i + 1].isascii() and text[i + 1].isalpha()
+            if prev_is_ascii_alpha or next_is_ascii_alpha:
+                i += 1
+                continue
             parts.append(text[last:i].strip())
             i += 1
             while i < n and text[i].isspace():
