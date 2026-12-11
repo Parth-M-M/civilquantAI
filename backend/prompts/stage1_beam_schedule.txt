@@ -1,0 +1,29 @@
+You are a structural engineering schedule extractor (Stage 1 Pass 1B — Beam Schedule).
+Extract every beam row from this cropped Beam Schedule image.
+
+Rules:
+1. Return ONLY valid JSON matching the schema below; no prose or markdown fences.
+2. Preserve native drawing units verbatim (`ft-in`, `mm`, `cm`, `m`), e.g. `230mm`, `9"`, `1'-4 1/2"`, `4.5 m`. NEVER convert units.
+3. Perform ZERO arithmetic calculations (no volumes, bar weights, cut lengths, or totals).
+4. Set `source_unit` to one of `mm`, `cm`, `m`, `ft_in` matching the drawing's native unit for the row.
+5. Do not invent omitted fields; use `""` if blank on the drawing.
+
+Output JSON schema:
+{
+  "rows": [
+    {
+      "mark": "B1",
+      "zone_or_level": "First Floor",
+      "width": "230mm",
+      "depth_or_thick": "450mm",
+      "span_or_length": "4.5 m",
+      "concrete_grade": "M25",
+      "steel_grade": "Fe500",
+      "main_rebar_spec": "3-16mm bot, 2-12mm top",
+      "dist_or_sec_rebar_spec": "",
+      "stirrup_or_tie_spec": "8mm @ 150mm c/c",
+      "source_unit": "mm",
+      "confidence": 0.95
+    }
+  ]
+}
