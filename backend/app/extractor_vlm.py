@@ -99,8 +99,15 @@ _HEADER_WORDS_RE = re.compile(
     r"MAIN\s+BARS?|STIRRUPS?|TIES|REMARKS?|SCHEDULE)\b",
     re.IGNORECASE,
 )
+_DIM_TOKEN_PAT = (
+    r"(?:"
+    r"\d+'\s*-?\s*\d+(?:\s+\d+/\d+)?(?:\"|\bin\b)?"
+    r"|\d+'"
+    r"|\d+(?:\.\d+)?(?:\s*[-\s]\s*\d+/\d+)?(?:\s*(?:mm|cm|m|in|ft)\b|\s*\")?"
+    r")"
+)
 _DIM_PAIR_RE = re.compile(
-    r"""(\d+'\s*-?\s*\d+(?:\s+\d+/\d+)?(?:"|\bin\b)?|\d+(?:\.\d+)?(?:\s*[-\s]\s*\d+/\d+)?(?:\s*(?:mm|cm|m|in|ft)\b|\s*")?)\s*[xX\u00d7]\s*(\d+'\s*-?\s*\d+(?:\s+\d+/\d+)?(?:"|\bin\b)?|\d+(?:\.\d+)?(?:\s*[-\s]\s*\d+/\d+)?(?:\s*(?:mm|cm|m|in|ft)\b|\s*")?)(?:\s*[xX\u00d7]\s*(\d+(?:\.\d+)?(?:\s*(?:mm|cm|m|in|ft)\b|\s*")?))?""",
+    rf"({_DIM_TOKEN_PAT})\s*[xX\u00d7]\s*({_DIM_TOKEN_PAT})(?:\s*[xX\u00d7]\s*({_DIM_TOKEN_PAT}))?",
     re.IGNORECASE,
 )
 _SINGLE_DIM_RE = re.compile(
@@ -110,7 +117,7 @@ _SINGLE_DIM_RE = re.compile(
 _CONCRETE_RE = re.compile(r"\bM\s*(15|20|25|30|35|40|45|50|55|60|65|70|80)\b", re.IGNORECASE)
 _STEEL_RE = re.compile(r"\bFe\s*(415|500|550|600)(D)?\b", re.IGNORECASE)
 _STIRRUP_SPEC_RE = re.compile(
-    r"((?:2L|4L|[TY#]|\d+\s*(?:mm|L))[^,\n;]*@\s*\d+(?:\.\d+)?\s*(?:mm|cm|m|\")?\s*(?:c/c|C/C)?)",
+    r"((?:(?:\d+\s*L\s*[-\s]*)?(?:[TY#]\s*\d+|\d+(?:\.\d+)?\s*(?:mm)?)\s*)@\s*\d+(?:\.\d+)?(?:\s*(?:mm|cm|m|in|\")?\s*/\s*\d+(?:\.\d+)?)?\s*(?:mm|cm|m|in|\")?\s*(?:c/c|C/C)?)",
     re.IGNORECASE,
 )
 _MAIN_REBAR_RE = re.compile(
@@ -266,10 +273,14 @@ def _translate_tile_bbox(
     tile: PlanTile,
     page_w: float,
     page_h: float,
+    is_global: bool = False,
 ) -> BBoxPx:
     parsed = _parse_bbox_value(raw_bbox, max_w=page_w, max_h=page_h)
     if parsed is None:
         return tile.bbox_px
+
+    if is_global:
+        return parsed
 
     tb = tile.bbox_px
     # Already page-global if coordinates extend past tile dimensions while fitting inside tile_bbox.
@@ -434,6 +445,17 @@ def _merge_two_rows(primary: InternalRowState, secondary: InternalRowState) -> I
     return keep.model_copy(update=updates)
 
 
+def _tile_id_set(det: InternalRowState) -> set[str]:
+    ids: set[str] = set()
+    tid = det.raw_metadata.get("tile_id")
+    if isinstance(tid, str) and tid:
+        ids.add(tid)
+    for prev_tid in det.raw_metadata.get("merged_tile_ids", []):
+        if isinstance(prev_tid, str) and prev_tid:
+            ids.add(prev_tid)
+    return ids
+
+
 def dedup_plan_detections(
     detections: list[InternalRowState],
     tiles: list[PlanTile],
@@ -450,17 +472,16 @@ def dedup_plan_detections(
         return list(detections)
 
     def _bands_for(det: InternalRowState) -> list[BBoxPx]:
-        tid = det.raw_metadata.get("tile_id")
-        if isinstance(tid, str) and tid in bands_by_tile:
-            return bands_by_tile[tid]
-        return all_bands
+        tids = _tile_id_set(det)
+        matched = [b for tid in tids if tid in bands_by_tile for b in bands_by_tile[tid]]
+        return matched if tids else all_bands
 
     def _share_overlap_band(a: InternalRowState, b: InternalRowState) -> bool:
         if a.bbox_px is None or b.bbox_px is None:
             return False
-        tid_a = a.raw_metadata.get("tile_id")
-        tid_b = b.raw_metadata.get("tile_id")
-        if isinstance(tid_a, str) and isinstance(tid_b, str) and tid_a == tid_b:
+        tids_a = _tile_id_set(a)
+        tids_b = _tile_id_set(b)
+        if tids_a and tids_b and (tids_a & tids_b):
             return False
         bands_a = [band for band in _bands_for(a) if _boxes_intersect(a.bbox_px, band)]
         if not bands_a:
@@ -616,11 +637,14 @@ def _build_pass1c_row(
     )
     is_typ, plan_count = _detect_typical_tag(raw_det, mark)
     status_flag = StatusFlag.TYPICAL_TAG_MULTIPLIER if is_typ else StatusFlag.PLAN_TAG_ONLY
+    has_global_bbox = "global_bbox_px" in raw_det and raw_det["global_bbox_px"] is not None
+    raw_bbox = raw_det["global_bbox_px"] if has_global_bbox else raw_det.get("bbox_px")
     bbox = _translate_tile_bbox(
-        raw_det.get("global_bbox_px", raw_det.get("bbox_px")),
+        raw_bbox,
         tile,
         float(page.width_px),
         float(page.height_px),
+        is_global=has_global_bbox,
     )
     return InternalRowState(
         row_id=f"{page.source_file}:p{page.page_number}:{tile.tile_id}:d{idx:03d}",
@@ -737,7 +761,16 @@ def _parse_offline_text_line(
         cand = m_rebar.group(1).strip()
         if cand != stirrup:
             main_rebar = cand
-    if not main_rebar and etype == ElementType.SLAB and stirrup:
+    if (
+        not main_rebar
+        and etype in {
+            ElementType.SLAB,
+            ElementType.FOOTING,
+            ElementType.STAIRCASE,
+            ElementType.SHEAR_WALL,
+        }
+        and stirrup
+    ):
         main_rebar = stirrup
         stirrup = ""
 
@@ -814,6 +847,7 @@ def _extract_offline_vector_or_dxf(
     sheet_defaults: dict[str, str],
     completed_region_ids: set[str],
     skip_plan: bool,
+    completed_plan_tiles: Sequence[PlanTile] = (),
 ) -> list[InternalRowState]:
     rows: list[InternalRowState] = []
     assigned_block_indices: set[int] = set()
@@ -848,7 +882,13 @@ def _extract_offline_vector_or_dxf(
 
     if not skip_plan:
         plan_blocks = [
-            tb for idx, tb in enumerate(page.text_blocks) if idx not in assigned_block_indices
+            tb
+            for idx, tb in enumerate(page.text_blocks)
+            if idx not in assigned_block_indices
+            and not any(
+                _point_in_box(*tb.bbox_px.center, tile.bbox_px, pad=0.0)
+                for tile in completed_plan_tiles
+            )
         ]
         for line_idx, tb in enumerate(plan_blocks, start=1):
             parsed = _parse_offline_text_line(
@@ -892,6 +932,8 @@ def _extract_offline_raster(
     ocr_fn: Callable[[np.ndarray], str] | None,
     completed_region_ids: set[str],
     skip_plan: bool,
+    completed_plan_tiles: Sequence[PlanTile] = (),
+    uncompleted_plan_tiles: Sequence[PlanTile] = (),
 ) -> tuple[list[InternalRowState], list[str]]:
     resolved_ocr = _resolve_ocr_callable(ocr_fn)
     if resolved_ocr is None:
@@ -914,42 +956,75 @@ def _extract_offline_raster(
         y1 = max(y0 + 1, min(h, int(math.ceil(box.y1))))
         return image_bgr[y0:y1, x0:x1]
 
-    if page_regions:
-        for region in page_regions:
-            if region.region_id in completed_region_ids:
-                continue
-            _, default_etype = _SCHEDULE_DISPATCH.get(
-                region.schedule_kind,
-                ("stage1_fallback_schedule", ElementType.BEAM),
-            )
-            text = resolved_ocr(_crop_array(region.bbox_px)) or ""
-            for line_idx, line in enumerate(text.splitlines(), start=1):
-                parsed = _parse_offline_text_line(
-                    line_text=line,
-                    row_id=f"{page.source_file}:p{page.page_number}:{region.region_id}:ocr{line_idx:03d}",
-                    page=page,
-                    bbox=region.bbox_px,
-                    default_etype=default_etype,
-                    sheet_defaults=sheet_defaults,
-                    source_tag="local_ocr_table",
-                )
-                if parsed is not None:
-                    rows.append(parsed)
-    elif not skip_plan:
-        full_box = BBoxPx(x0=0.0, y0=0.0, x1=float(w), y1=float(h))
-        text = resolved_ocr(image_bgr) or ""
+    for region in page_regions:
+        if region.region_id in completed_region_ids:
+            continue
+        _, default_etype = _SCHEDULE_DISPATCH.get(
+            region.schedule_kind,
+            ("stage1_fallback_schedule", ElementType.BEAM),
+        )
+        text = resolved_ocr(_crop_array(region.bbox_px)) or ""
         for line_idx, line in enumerate(text.splitlines(), start=1):
             parsed = _parse_offline_text_line(
                 line_text=line,
-                row_id=f"{page.source_file}:p{page.page_number}:full:ocr{line_idx:03d}",
+                row_id=f"{page.source_file}:p{page.page_number}:{region.region_id}:ocr{line_idx:03d}",
                 page=page,
-                bbox=full_box,
-                default_etype=ElementType.BEAM,
+                bbox=region.bbox_px,
+                default_etype=default_etype,
                 sheet_defaults=sheet_defaults,
-                source_tag="local_ocr_page",
+                source_tag="local_ocr_table",
             )
             if parsed is not None:
                 rows.append(parsed)
+
+    if not skip_plan:
+        if uncompleted_plan_tiles:
+            for tile in uncompleted_plan_tiles:
+                text = resolved_ocr(_crop_array(tile.bbox_px)) or ""
+                for line_idx, line in enumerate(text.splitlines(), start=1):
+                    parsed = _parse_offline_text_line(
+                        line_text=line,
+                        row_id=f"{page.source_file}:p{page.page_number}:{tile.tile_id}:ocr{line_idx:03d}",
+                        page=page,
+                        bbox=tile.bbox_px,
+                        default_etype=ElementType.BEAM,
+                        sheet_defaults=sheet_defaults,
+                        source_tag="local_ocr_plan",
+                    )
+                    if parsed is not None:
+                        rows.append(parsed)
+        elif not completed_plan_tiles:
+            if not page_regions:
+                full_box = BBoxPx(x0=0.0, y0=0.0, x1=float(w), y1=float(h))
+                text = resolved_ocr(image_bgr) or ""
+                for line_idx, line in enumerate(text.splitlines(), start=1):
+                    parsed = _parse_offline_text_line(
+                        line_text=line,
+                        row_id=f"{page.source_file}:p{page.page_number}:full:ocr{line_idx:03d}",
+                        page=page,
+                        bbox=full_box,
+                        default_etype=ElementType.BEAM,
+                        sheet_defaults=sheet_defaults,
+                        source_tag="local_ocr_page",
+                    )
+                    if parsed is not None:
+                        rows.append(parsed)
+            elif page.sheet_role != SheetRole.SCHEDULE:
+                plan_bbox = compute_plan_bbox(page.width_px, page.height_px, page_regions)
+                if plan_bbox is not None:
+                    text = resolved_ocr(_crop_array(plan_bbox)) or ""
+                    for line_idx, line in enumerate(text.splitlines(), start=1):
+                        parsed = _parse_offline_text_line(
+                            line_text=line,
+                            row_id=f"{page.source_file}:p{page.page_number}:plan:ocr{line_idx:03d}",
+                            page=page,
+                            bbox=plan_bbox,
+                            default_etype=ElementType.BEAM,
+                            sheet_defaults=sheet_defaults,
+                            source_tag="local_ocr_plan",
+                        )
+                        if parsed is not None:
+                            rows.append(parsed)
 
     return rows, []
 
@@ -1089,10 +1164,10 @@ def _run_pass1c_plan_tiles(
     ckpt_state: dict[str, Any],
     checkpoint_dir: Path | None,
     packet_id: str,
-) -> tuple[list[InternalRowState], bool, bool]:
+) -> tuple[list[InternalRowState], bool, bool, list[PlanTile], list[PlanTile]]:
     plan_bbox = compute_plan_bbox(page.width_px, page.height_px, page_regions)
     if plan_bbox is None:
-        return [], True, False
+        return [], True, False, [], []
 
     tiles = generate_plan_tiles(
         page_number=page.page_number,
@@ -1100,17 +1175,18 @@ def _run_pass1c_plan_tiles(
         plan_bbox=plan_bbox,
     )
     if not tiles:
-        return [], True, False
+        return [], True, False, [], []
 
     prompt = load_stage1_prompt("stage1_plan_tags")
     raw_detections: list[InternalRowState] = []
-    all_tiles_completed = True
+    completed_tiles: list[PlanTile] = []
 
-    for tile in tiles:
+    for idx_t, tile in enumerate(tiles):
         key = f"{page.source_file}:{page.page_number}:{tile.tile_id}"
         cached = ckpt_state["pass1c"].get(key)
         if cached and cached.get("completed"):
             raw_detections.extend(InternalRowState.model_validate(item) for item in cached.get("rows", []))
+            completed_tiles.append(tile)
             continue
 
         try:
@@ -1128,9 +1204,8 @@ def _run_pass1c_plan_tiles(
                 },
             )
         except AllAiSlotsFailedError:
-            all_tiles_completed = False
             deduped = dedup_plan_detections(raw_detections, tiles)
-            return deduped, all_tiles_completed, True
+            return deduped, False, True, completed_tiles, tiles[idx_t:]
 
         items = payload.get("detections")
         if items is None:
@@ -1145,9 +1220,10 @@ def _run_pass1c_plan_tiles(
             "rows": [r.model_dump() for r in tile_rows],
         }
         _save_checkpoint(checkpoint_dir, packet_id, ckpt_state)
+        completed_tiles.append(tile)
         raw_detections.extend(tile_rows)
 
-    return dedup_plan_detections(raw_detections, tiles), all_tiles_completed, False
+    return dedup_plan_detections(raw_detections, tiles), True, False, completed_tiles, []
 
 
 def _run_offline_for_page(
@@ -1157,6 +1233,8 @@ def _run_offline_for_page(
     ocr_fn: Callable[[np.ndarray], str] | None,
     completed_region_ids: set[str],
     skip_plan: bool,
+    completed_plan_tiles: Sequence[PlanTile] = (),
+    uncompleted_plan_tiles: Sequence[PlanTile] = (),
 ) -> tuple[list[InternalRowState], list[str]]:
     if page.page_kind in {PageKind.VECTOR_PDF, PageKind.DXF_SHEET}:
         fb_rows = _extract_offline_vector_or_dxf(
@@ -1165,6 +1243,7 @@ def _run_offline_for_page(
             sheet_defaults=sheet_defaults,
             completed_region_ids=completed_region_ids,
             skip_plan=skip_plan,
+            completed_plan_tiles=completed_plan_tiles,
         )
         return fb_rows, []
     return _extract_offline_raster(
@@ -1174,6 +1253,8 @@ def _run_offline_for_page(
         ocr_fn=ocr_fn,
         completed_region_ids=completed_region_ids,
         skip_plan=skip_plan,
+        completed_plan_tiles=completed_plan_tiles,
+        uncompleted_plan_tiles=uncompleted_plan_tiles,
     )
 
 
@@ -1197,6 +1278,8 @@ def extract_packet_stage1(
         page_regions = list(table_regions_by_page.get(page_key, []))
         sheet_defaults = resolve_sheet_defaults(page)
         completed_region_ids: set[str] = set()
+        completed_plan_tiles: list[PlanTile] = []
+        uncompleted_plan_tiles: list[PlanTile] = []
         skip_plan = False
 
         if not ai_failed and vlm_gateway is not None:
@@ -1242,7 +1325,13 @@ def extract_packet_stage1(
 
             # Pass 1C: Recomputed PLAN bbox + 20%-overlap tiling + overlap-band deduplication
             if not ai_failed:
-                p1c_rows, skip_plan, p1c_failed = _run_pass1c_plan_tiles(
+                (
+                    p1c_rows,
+                    skip_plan,
+                    p1c_failed,
+                    completed_plan_tiles,
+                    uncompleted_plan_tiles,
+                ) = _run_pass1c_plan_tiles(
                     page=page,
                     page_regions=page_regions,
                     sheet_defaults=sheet_defaults,
@@ -1268,6 +1357,8 @@ def extract_packet_stage1(
                 ocr_fn=ocr_fn,
                 completed_region_ids=completed_region_ids,
                 skip_plan=skip_plan,
+                completed_plan_tiles=completed_plan_tiles,
+                uncompleted_plan_tiles=uncompleted_plan_tiles,
             )
             all_rows.extend(fb_rows)
             warnings.extend(fb_warnings)

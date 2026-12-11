@@ -777,3 +777,266 @@ def test_offline_rebar_mm_does_not_override_sheet_default_unit_and_cf_footing_ma
     assert ft_row.element_type == ElementType.BEAM
     assert ft_row.source_unit == "ft_in"
     assert any("offline" in w.lower() for w in warnings)
+
+
+def test_partial_pass1c_failure_vector_no_duplicates_and_scanned_ocr_runs(
+    tmp_path: Path,
+) -> None:
+    vec_img = _write_blank_page(tmp_path, "vec_p1c.png", width_px=2600, height_px=1536)
+    vec_page = NormalizedPage(
+        source_file="vec_p1c.pdf",
+        page_number=1,
+        page_kind=PageKind.VECTOR_PDF,
+        sheet_role=SheetRole.FRAMING_PLAN,
+        image_path=str(vec_img),
+        width_px=2600,
+        height_px=1536,
+        text_blocks=[
+            TextBlock(
+                text="B1 230x450mm",
+                bbox_px=BBoxPx(x0=200.0, y0=200.0, x1=360.0, y1=230.0),
+            ),
+            TextBlock(
+                text="B2 300x500mm",
+                bbox_px=BBoxPx(x0=2000.0, y0=200.0, x1=2180.0, y1=230.0),
+            ),
+        ],
+    )
+
+    def vec_handler(
+        prompt: str, image_bytes: bytes, schema_name: str, metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        if schema_name == "stage1_shx_discovery":
+            return {"tables": []}
+        assert schema_name == "stage1_plan_tags"
+        if metadata["tile_id"] == "p1_r00_c00":
+            return {
+                "detections": [
+                    {
+                        "element_type": "BEAM",
+                        "mark": "B1",
+                        "width": "230mm",
+                        "depth_or_thick": "450mm",
+                        "source_unit": "mm",
+                        "bbox_px": [200, 200, 360, 230],
+                    }
+                ]
+            }
+        raise AllAiSlotsFailedError("Quota exhausted on tile 1")
+
+    vec_rows, vec_warnings = extract_packet_stage1(
+        packet=IngestPacketResult(packet_id="pkt-p1c-vec", pages=[vec_page]),
+        table_regions_by_page={},
+        vlm_gateway=_RecordingGateway(vec_handler),
+    )
+    assert any("Pass 1C failed" in w for w in vec_warnings)
+    marks_vec = [r.mark for r in vec_rows]
+    # B1 came from Tile 0 VLM and must NOT be duplicated by offline fallback; B2 comes from Tile 1 offline fallback.
+    assert marks_vec.count("B1") == 1
+    assert marks_vec.count("B2") == 1
+    b1_row = next(r for r in vec_rows if r.mark == "B1")
+    b2_row = next(r for r in vec_rows if r.mark == "B2")
+    assert b1_row.status_flag == StatusFlag.PLAN_TAG_ONLY
+    assert b2_row.status_flag == StatusFlag.EXTRACTED_OFFLINE_FALLBACK
+
+    # Scanned page WITH non-empty page_regions where Pass 1C fails on Tile 1:
+    # offline OCR must still run on uncompleted Tile 1!
+    scan_img = _write_blank_page(tmp_path, "scan_p1c.png", width_px=3500, height_px=1536)
+    scan_page = NormalizedPage(
+        source_file="scan_p1c.pdf",
+        page_number=1,
+        page_kind=PageKind.SCANNED_PDF,
+        sheet_role=SheetRole.MIXED,
+        image_path=str(scan_img),
+        width_px=3500,
+        height_px=1536,
+    )
+    scan_tbl = _make_region(
+        "p1_tbl_01",
+        ScheduleKind.BEAM_SCHEDULE,
+        (0.0, 0.0, 900.0, 1536.0),
+        source_file="scan_p1c.pdf",
+    )
+
+    def scan_handler(
+        prompt: str, image_bytes: bytes, schema_name: str, metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        if schema_name == "stage1_beam_schedule":
+            return {
+                "rows": [
+                    {
+                        "mark": "B1",
+                        "width": "230mm",
+                        "depth_or_thick": "450mm",
+                        "source_unit": "mm",
+                    }
+                ]
+            }
+        assert schema_name == "stage1_plan_tags"
+        if metadata["tile_id"] == "p1_r00_c00":
+            return {
+                "detections": [
+                    {
+                        "element_type": "COLUMN",
+                        "mark": "C1",
+                        "width": "300mm",
+                        "depth_or_thick": "300mm",
+                        "source_unit": "mm",
+                        "bbox_px": [100, 100, 150, 140],
+                    }
+                ]
+            }
+        raise AllAiSlotsFailedError("Quota exhausted on tile 1")
+
+    ocr_calls: list[tuple[int, int]] = []
+
+    def fake_plan_ocr(crop: np.ndarray) -> str:
+        ocr_calls.append((crop.shape[0], crop.shape[1]))
+        return "C2 350x350mm M25 Fe500"
+
+    scan_rows, _ = extract_packet_stage1(
+        packet=IngestPacketResult(packet_id="pkt-p1c-scan", pages=[scan_page]),
+        table_regions_by_page={("scan_p1c.pdf", 1): [scan_tbl]},
+        vlm_gateway=_RecordingGateway(scan_handler),
+        ocr_fn=fake_plan_ocr,
+    )
+    assert len(ocr_calls) == 1  # uncompleted Tile 1 only (table was completed in Pass 1B)
+    assert {r.mark for r in scan_rows} == {"B1", "C1", "C2"}
+
+
+def test_dedup_4tile_corner_transitive_merge_guard_and_global_bbox_not_shifted(
+    tmp_path: Path,
+) -> None:
+    plan_bbox = BBoxPx(x0=0.0, y0=0.0, x1=2600.0, y1=2600.0)
+    tiles = generate_plan_tiles(page_number=1, source_file="S101.pdf", plan_bbox=plan_bbox)
+    assert len(tiles) == 4  # 2x2 grid; 4-way overlap corner around x=1229..1536, y=1229..1536
+
+    def det(row_id: str, tile_id: str, x0: float, y0: float, conf: float = 0.9) -> InternalRowState:
+        return InternalRowState(
+            row_id=row_id,
+            source_file="S101.pdf",
+            page_number=1,
+            sheet_role=SheetRole.FRAMING_PLAN,
+            element_type=ElementType.BEAM,
+            mark="B1",
+            bbox_px=BBoxPx(x0=x0, y0=y0, x1=x0 + 40.0, y1=y0 + 30.0),
+            confidence=conf,
+            raw_metadata={"tile_id": tile_id},
+        )
+
+    # Corner detections from all 4 distinct tiles -> merge to 1, while a second B1 from r00_c01
+    # must NOT transitively merge into the already-merged group!
+    d00 = det("d00", "p1_r00_c00", 1300.0, 1300.0, conf=0.95)
+    d01 = det("d01", "p1_r00_c01", 1305.0, 1305.0, conf=0.90)
+    d10 = det("d10", "p1_r01_c00", 1310.0, 1300.0, conf=0.88)
+    d11 = det("d11", "p1_r01_c01", 1305.0, 1310.0, conf=0.87)
+    d01_second = det("d01_b", "p1_r00_c01", 1312.0, 1308.0, conf=0.86)
+
+    merged = dedup_plan_detections([d00, d01, d10, d11, d01_second], tiles)
+    assert len(merged) == 2
+    assert set(merged[0].raw_metadata["merged_tile_ids"]) == {
+        "p1_r00_c00",
+        "p1_r00_c01",
+        "p1_r01_c00",
+        "p1_r01_c01",
+    }
+    assert merged[1].row_id == "d01_b"
+
+    # global_bbox_px with x1 <= tb.width on Tile 1 (x0=1229, width=1371) must NOT be double-shifted
+    img_path = _write_blank_page(tmp_path, "global_bbox.png", width_px=2600, height_px=1536)
+    page = NormalizedPage(
+        source_file="S102.pdf",
+        page_number=1,
+        page_kind=PageKind.SCANNED_PDF,
+        sheet_role=SheetRole.FRAMING_PLAN,
+        image_path=str(img_path),
+        width_px=2600,
+        height_px=1536,
+    )
+
+    def global_handler(
+        prompt: str, image_bytes: bytes, schema_name: str, metadata: dict[str, Any]
+    ) -> dict[str, Any]:
+        if metadata["tile_id"] == "p1_r00_c01":
+            return {
+                "detections": [
+                    {
+                        "element_type": "COLUMN",
+                        "mark": "C1",
+                        "width": "300mm",
+                        "depth_or_thick": "300mm",
+                        "source_unit": "mm",
+                        # 1350 <= tb.width (1371), previously misclassified as tile-local!
+                        "global_bbox_px": [1300.0, 200.0, 1350.0, 240.0],
+                    }
+                ]
+            }
+        return {"detections": []}
+
+    rows, _ = extract_packet_stage1(
+        packet=IngestPacketResult(packet_id="pkt-global", pages=[page]),
+        table_regions_by_page={},
+        vlm_gateway=_RecordingGateway(global_handler),
+    )
+    assert len(rows) == 1
+    assert rows[0].bbox_px == BBoxPx(x0=1300.0, y0=200.0, x1=1350.0, y1=240.0)
+
+
+def test_offline_3rd_dim_ft_in_two_zone_ties_and_mesh_routing(tmp_path: Path) -> None:
+    img_path = _write_blank_page(tmp_path, "offline_syntax.png", width_px=1200, height_px=900)
+    page = NormalizedPage(
+        source_file="mixed_syntax.pdf",
+        page_number=1,
+        page_kind=PageKind.VECTOR_PDF,
+        sheet_role=SheetRole.SCHEDULE,
+        image_path=str(img_path),
+        width_px=1200,
+        height_px=900,
+        text_blocks=[
+            TextBlock(
+                text='F1 6\'-0" x 5\'-0" x 1\'-6" 12mm @ 150mm c/c',
+                bbox_px=BBoxPx(x0=60.0, y0=120.0, x1=720.0, y1=145.0),
+            ),
+            TextBlock(
+                text="B1 230x450mm 3-16mm bot 8mm @ 100/200mm c/c",
+                bbox_px=BBoxPx(x0=60.0, y0=320.0, x1=720.0, y1=345.0),
+            ),
+            TextBlock(
+                text="ST1 150mm 10mm @ 150mm c/c",
+                bbox_px=BBoxPx(x0=60.0, y0=520.0, x1=720.0, y1=545.0),
+            ),
+            TextBlock(
+                text="SW1 250mm 12mm @ 200mm c/c",
+                bbox_px=BBoxPx(x0=60.0, y0=620.0, x1=720.0, y1=645.0),
+            ),
+        ],
+    )
+    regions = [
+        _make_region("p1_tbl_01", ScheduleKind.FOOTING_SCHEDULE, (40.0, 90.0, 800.0, 200.0), source_file="mixed_syntax.pdf"),
+        _make_region("p1_tbl_02", ScheduleKind.BEAM_SCHEDULE, (40.0, 280.0, 800.0, 400.0), source_file="mixed_syntax.pdf"),
+        _make_region("p1_tbl_03", ScheduleKind.STAIRCASE_SCHEDULE, (40.0, 480.0, 800.0, 580.0), source_file="mixed_syntax.pdf"),
+        _make_region("p1_tbl_04", ScheduleKind.SHEAR_WALL_SCHEDULE, (40.0, 590.0, 800.0, 700.0), source_file="mixed_syntax.pdf"),
+    ]
+    rows, _ = extract_packet_stage1(
+        packet=IngestPacketResult(packet_id="pkt-syntax", pages=[page]),
+        table_regions_by_page={("mixed_syntax.pdf", 1): regions},
+        vlm_gateway=None,
+    )
+    by_mark = {r.mark: r for r in rows}
+
+    f1 = by_mark["F1"]
+    assert f1.element_type == ElementType.FOOTING
+    assert f1.span_or_length == "6'-0\""
+    assert f1.breadth == "5'-0\""
+    assert f1.depth_or_thick == "1'-6\""
+    assert f1.source_unit == "ft_in"
+    assert f1.main_rebar_spec == "12mm @ 150mm c/c"
+    assert f1.stirrup_or_tie_spec == ""
+
+    b1 = by_mark["B1"]
+    assert b1.stirrup_or_tie_spec == "8mm @ 100/200mm c/c"
+
+    assert by_mark["ST1"].main_rebar_spec == "10mm @ 150mm c/c"
+    assert by_mark["ST1"].stirrup_or_tie_spec == ""
+    assert by_mark["SW1"].main_rebar_spec == "12mm @ 200mm c/c"
+    assert by_mark["SW1"].stirrup_or_tie_spec == ""

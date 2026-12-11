@@ -398,3 +398,80 @@ class TestMultiFilePacketIngestion:
             assert loaded is not None
             assert loaded.shape[1] == page.width_px
             assert loaded.shape[0] == page.height_px
+
+
+class TestFormatEdgeCasesAndDisambiguation:
+    def test_cmyk_pdf_renders_without_crash(self, tmp_path: Path) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=600, height=400)
+        cmyk_pix = pymupdf.Pixmap(pymupdf.csCMYK, pymupdf.IRect(0, 0, 200, 200), False)
+        cmyk_pix.set_rect(cmyk_pix.irect, (0, 255, 255, 0))
+        page.insert_image(pymupdf.Rect(50, 50, 250, 250), pixmap=cmyk_pix)
+        # Also verify explicit csCMYK pixmap conversion check succeeds cleanly
+        assert cmyk_pix.n == 4
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        res = ingest_packet([("cmyk_scan.pdf", pdf_bytes, SheetRole.FRAMING_PLAN)], tmp_path)
+        assert len(res.pages) == 1
+        out_img = cv2.imread(res.pages[0].image_path, cv2.IMREAD_UNCHANGED)
+        assert out_img is not None
+        assert out_img.ndim == 3 and out_img.shape[2] == 3
+        assert out_img.dtype == np.uint8
+
+    def test_16bit_uint16_png_normalizes_to_uint8(self, tmp_path: Path) -> None:
+        gray_u16 = np.full((600, 800), 60000, dtype=np.uint16)
+        cv2.rectangle(gray_u16, (100, 100), (700, 500), 5000, thickness=4)
+        ok, buf = cv2.imencode(".png", gray_u16)
+        assert ok
+
+        res = ingest_packet([("scan_16bit.png", buf.tobytes(), SheetRole.SCHEDULE)], tmp_path)
+        assert len(res.pages) == 1
+        assert res.pages[0].page_kind == PageKind.IMAGE
+        out_img = cv2.imread(res.pages[0].image_path, cv2.IMREAD_UNCHANGED)
+        assert out_img is not None
+        assert out_img.dtype == np.uint8
+        assert out_img.ndim == 3 and out_img.shape[2] == 3
+
+    def test_utf8_bom_dxf_ingests_cleanly(self, tmp_path: Path) -> None:
+        dxf_bytes = b"\xef\xbb\xbf" + _make_dxf_with_nested_insert_bytes()
+        res = ingest_packet([("bom_plan.dxf", dxf_bytes, SheetRole.FRAMING_PLAN)], tmp_path)
+        assert len(res.pages) == 1
+        assert res.pages[0].page_kind == PageKind.DXF_SHEET
+        assert any("BEAM SCHEDULE" in tb.text for tb in res.pages[0].text_blocks)
+
+    def test_encrypted_pdf_raises_ingest_error(self, tmp_path: Path) -> None:
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_text((50, 50), "SECRET BEAM SCHEDULE")
+        encrypted_bytes = doc.tobytes(
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            user_pw="user123",
+            owner_pw="owner123",
+        )
+        doc.close()
+
+        with pytest.raises(IngestError, match="encrypted|password"):
+            ingest_packet([("locked.pdf", encrypted_bytes, None)], tmp_path)
+
+    def test_duplicate_filenames_disambiguated_deterministically(self, tmp_path: Path) -> None:
+        pdf_a = _make_vector_pdf_bytes()
+        pdf_b = _make_scanned_pdf_with_stamp_bytes()
+        pdf_c = _make_vector_pdf_bytes()
+
+        res = ingest_packet(
+            [
+                ("sheet.pdf", pdf_a, SheetRole.SCHEDULE),
+                ("sheet.pdf", pdf_b, SheetRole.FRAMING_PLAN),
+                ("sheet__2.pdf", pdf_c, SheetRole.MIXED),
+            ],
+            tmp_path,
+        )
+        page_sources = [p.source_file for p in res.pages]
+        manifest_sources = [m["source_file"] for m in res.file_manifests]
+        assert page_sources == ["sheet.pdf", "sheet__2.pdf", "sheet__2__2.pdf"]
+        assert manifest_sources == page_sources
+        assert len(set(page_sources)) == 3
+        # Path-prefixed names must still be rejected by sanitize_upload_filename
+        with pytest.raises(PathTraversalError):
+            ingest_packet([("dir2/sheet.pdf", pdf_b, None)], tmp_path)

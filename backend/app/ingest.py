@@ -133,15 +133,39 @@ def classify_pdf_page_kind(vector_line_count: int, text_blocks: list[TextBlock])
     return PageKind.VECTOR_PDF
 
 
+def _normalize_to_uint8(image: np.ndarray) -> np.ndarray:
+    if image.dtype == np.uint8:
+        return image
+    if image.dtype == np.uint16:
+        return (image >> 8).astype(np.uint8)
+    if image.dtype == np.bool_:
+        return image.astype(np.uint8) * 255
+    if np.issubdtype(image.dtype, np.floating):
+        clean = np.nan_to_num(image, nan=0.0, posinf=255.0, neginf=0.0)
+        if float(np.max(clean)) <= 1.0 and float(np.min(clean)) >= 0.0:
+            return np.clip(np.rint(clean * 255.0), 0, 255).astype(np.uint8)
+        return np.clip(np.rint(clean), 0, 255).astype(np.uint8)
+    if np.issubdtype(image.dtype, np.integer):
+        max_val = int(np.max(image))
+        if max_val > 255:
+            shift = max(0, max_val.bit_length() - 8)
+            return np.clip(image >> shift, 0, 255).astype(np.uint8)
+        return np.clip(image, 0, 255).astype(np.uint8)
+    raise IngestError(f"Unsupported image dtype for preprocessing: {image.dtype!r}")
+
+
 def _ensure_bgr(image: np.ndarray) -> np.ndarray:
     if image is None or image.size == 0:
         raise IngestError("Cannot preprocess an empty image.")
-    if image.ndim == 2:
-        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    if image.ndim == 3 and image.shape[2] == 4:
-        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    if image.ndim == 3 and image.shape[2] == 3:
-        return image.copy()
+    norm = _normalize_to_uint8(image)
+    if norm.ndim == 2:
+        return cv2.cvtColor(norm, cv2.COLOR_GRAY2BGR)
+    if norm.ndim == 3 and norm.shape[2] == 1:
+        return cv2.cvtColor(norm[:, :, 0], cv2.COLOR_GRAY2BGR)
+    if norm.ndim == 3 and norm.shape[2] == 4:
+        return cv2.cvtColor(norm, cv2.COLOR_BGRA2BGR)
+    if norm.ndim == 3 and norm.shape[2] == 3:
+        return norm.copy()
     raise IngestError(f"Unsupported image shape for preprocessing: {image.shape!r}")
 
 
@@ -358,6 +382,12 @@ def _ingest_pdf(
     except Exception as exc:
         raise IngestError(f"Failed to parse PDF {source_file!r}: {exc}") from exc
 
+    if doc.needs_pass:
+        doc.close()
+        raise IngestError(
+            f"PDF {source_file!r} is encrypted/password-protected and cannot be ingested."
+        )
+
     pages: list[NormalizedPage] = []
     warnings: list[str] = []
     zoom = TARGET_DPI / 72.0
@@ -368,7 +398,7 @@ def _ingest_pdf(
         for page_index in range(len(doc)):
             page_num = page_index + 1
             page = doc[page_index]
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=pymupdf.csRGB)
             raw_img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
             bgr = (
                 cv2.cvtColor(raw_img, cv2.COLOR_RGB2BGR)
@@ -412,6 +442,10 @@ def _ingest_pdf(
                     warnings=page_warnings,
                 )
             )
+    except IngestError:
+        raise
+    except Exception as exc:
+        raise IngestError(f"Failed to process PDF {source_file!r}: {exc}") from exc
     finally:
         doc.close()
 
@@ -488,7 +522,7 @@ def _collect_dxf_entities(
 
 
 def _read_dxf_document(data: bytes, source_file: str) -> ezdxf.document.Drawing:
-    for encoding in ("utf-8", "cp1252", "latin-1"):
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
             text_stream = io.StringIO(data.decode(encoding))
             return ezdxf.read(text_stream)
@@ -670,6 +704,21 @@ def _ingest_raster(
     return [page], warnings
 
 
+def _disambiguate_filename(safe_name: str, seen_lower: set[str]) -> str:
+    if safe_name.lower() not in seen_lower:
+        seen_lower.add(safe_name.lower())
+        return safe_name
+    stem = Path(safe_name).stem
+    suffix = Path(safe_name).suffix
+    counter = 2
+    while True:
+        candidate = f"{stem}__{counter}{suffix}"
+        if candidate.lower() not in seen_lower:
+            seen_lower.add(candidate.lower())
+            return candidate
+        counter += 1
+
+
 def ingest_packet(
     files: Sequence[tuple[str, bytes, SheetRole | None]],
     output_dir: Path,
@@ -681,6 +730,7 @@ def ingest_packet(
         )
 
     validated: list[tuple[str, str, bytes, SheetRole]] = []
+    seen_names_lower: set[str] = set()
     total_bytes = 0
     for raw_name, data, role in files:
         safe_name = sanitize_upload_filename(raw_name)
@@ -703,7 +753,8 @@ def ingest_packet(
             raise PacketLimitError(
                 f"Total packet size {total_bytes} bytes exceeds MAX_PACKET_BYTES ({MAX_PACKET_BYTES})."
             )
-        validated.append((safe_name, ext, data, role if role is not None else SheetRole.UNKNOWN))
+        unique_name = _disambiguate_filename(safe_name, seen_names_lower)
+        validated.append((unique_name, ext, data, role if role is not None else SheetRole.UNKNOWN))
 
     output_dir.mkdir(parents=True, exist_ok=True)
     pages_all: list[NormalizedPage] = []

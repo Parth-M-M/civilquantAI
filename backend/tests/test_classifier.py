@@ -355,3 +355,25 @@ def test_detect_table_regions_stacked_tables_and_dark_background() -> None:
         ScheduleKind.SLAB_SCHEDULE,
         ScheduleKind.FOOTING_SCHEDULE,
     ]
+
+
+def test_resolve_sheet_defaults_mixed_unit_note_and_concrete_grade_priority() -> None:
+    page = _make_page(
+        text_blocks=[
+            TextBlock(
+                text="NOTE 1: USE M20 ANCHOR BOLTS FOR BASE PLATES.",
+                bbox_px=BBoxPx(x0=20, y0=20, x1=520, y1=50),
+            ),
+            TextBlock(
+                text="NOTE 2: ALL DIMENSIONS ARE IN FEET & INCHES EXCEPT REBAR DIA IN MM.",
+                bbox_px=BBoxPx(x0=20, y0=60, x1=760, y1=90),
+            ),
+            TextBlock(
+                text="NOTE 3: CONCRETE GRADE M30 FOR ALL STRUCTURAL MEMBERS.",
+                bbox_px=BBoxPx(x0=20, y0=100, x1=640, y1=130),
+            ),
+        ]
+    )
+    defaults = resolve_sheet_defaults(page)
+    assert defaults["default_unit"] == "ft_in"
+    assert defaults["concrete_grade"] == "M30"

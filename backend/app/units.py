@@ -106,7 +106,7 @@ def _parse_fraction_or_float(token: str) -> float | None:
         den = int(m_mixed.group(3))
         if den == 0:
             return None
-        sign = -1.0 if whole < 0 else 1.0
+        sign = -1.0 if text.lstrip().startswith("-") else 1.0
         return float(whole) + sign * (num / den)
 
     m_frac = _SIMPLE_FRAC_RE.match(text)
@@ -151,8 +151,12 @@ def detect_unit_tag(raw: str) -> str | None:
     return _detect_tag_in_fragment(normalized)
 
 
+def _normalize_unit_hint(unit_hint: str) -> str:
+    return unit_hint.strip().lower().replace("-", "_").replace("/", "_").replace(" ", "_")
+
+
 def _convert_bare_value(value: float, unit_hint: str) -> tuple[float, str] | None:
-    unit = unit_hint.strip().lower()
+    unit = _normalize_unit_hint(unit_hint)
     if unit == "mm":
         return value / _MM_PER_M, "mm"
     if unit == "cm":
@@ -176,6 +180,8 @@ def parse_dimension_preserving_unit(raw: str, default_unit: str | None = None) -
         return _invalid_dimension(raw if isinstance(raw, str) else "")
 
     normalized = _normalize_text(raw)
+    if normalized.lstrip().startswith("-"):
+        return _invalid_dimension(raw)
 
     m_ft_in = _FT_IN_RE.match(normalized)
     if m_ft_in:
@@ -330,7 +336,7 @@ def format_in_unit(value_m: float, target_unit: str) -> str:
     if not math.isfinite(value_m) or value_m < 0.0:
         raise ValueError(f"value_m must be finite and >= 0, got {value_m!r}")
 
-    unit = target_unit.strip().lower()
+    unit = _normalize_unit_hint(target_unit)
     if unit == "mm":
         return f"{_format_decimal(value_m * _MM_PER_M, max_decimals=3)} mm"
     if unit == "cm":
@@ -345,11 +351,12 @@ def format_in_unit(value_m: float, target_unit: str) -> str:
         total_inches = value_m / _IN_TO_M
         feet = int(math.floor(total_inches / 12.0 + 1e-9))
         rem_inches = max(0.0, total_inches - feet * 12.0)
-        if rem_inches >= 12.0 - 1e-4:
+        rem_str = "0" if rem_inches >= 12.0 - 1e-4 else _format_inches_value(rem_inches)
+        if rem_inches >= 12.0 - 1e-4 or rem_str == "12":
             feet += 1
-            rem_inches = 0.0
+            rem_str = "0"
         if feet == 0:
-            return f'{_format_inches_value(rem_inches)}"'
-        return f"{feet}'-{_format_inches_value(rem_inches)}\""
+            return f'{rem_str}"'
+        return f"{feet}'-{rem_str}\""
 
     raise ValueError(f"Unsupported target_unit: {target_unit!r}")

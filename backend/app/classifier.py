@@ -130,14 +130,14 @@ _UNIT_NOTE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "mm",
         re.compile(
-            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(?:MM|MILLIMET(?:ER|RE)S?)\b",
+            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(MM|MILLIMET(?:ER|RE)S?)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "cm",
         re.compile(
-            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(?:CM|CENTIMET(?:ER|RE)S?)\b",
+            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(CM|CENTIMET(?:ER|RE)S?)\b",
             re.IGNORECASE,
         ),
     ),
@@ -145,17 +145,26 @@ _UNIT_NOTE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "ft_in",
         re.compile(
             r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b"
-            r"(?:FT[- ]?IN|FEET\s*(?:AND|&)\s*INCHES|IMPERIAL|INCHES)\b",
+            r"(FT[- /]?IN|FEET(?:\s*(?:AND|&)\s*INCHES)?|IMPERIAL|INCHES)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "m",
         re.compile(
-            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(?:M|MET(?:ER|RE)S?)\b",
+            r"\b(?:ALL\s+)?(?:DIMENSIONS?|DIM\.?|UNITS?)\b[^.\n]*?\b(M|MET(?:ER|RE)S?)\b",
             re.IGNORECASE,
         ),
     ),
+)
+
+_ALL_DIMS_NOTE_RE = re.compile(r"\bALL\s+(?:DIMENSIONS?|DIM\.?)\b", re.IGNORECASE)
+_ANY_DIMS_NOTE_RE = re.compile(r"\b(?:DIMENSIONS?|DIM\.?)\b", re.IGNORECASE)
+_CONCRETE_LINE_RE = re.compile(r"\b(?:CONCRETE|MIX|RCC|F'?C)\b", re.IGNORECASE)
+_GRADE_LINE_RE = re.compile(r"\bGRADE\b", re.IGNORECASE)
+_FASTENER_SUFFIX_RE = re.compile(
+    r"^\s*(?:ANCHOR|BOLTS?|NUTS?|WASHERS?|STUDS?|SCREWS?)\b",
+    re.IGNORECASE,
 )
 
 _SLAB_THICK_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -461,6 +470,48 @@ def _normalize_slab_unit(raw_unit: str | None, default_unit: str | None) -> str:
     return ""
 
 
+def _extract_concrete_grade(prioritized: list[str]) -> str | None:
+    concrete_lines = [t for t in prioritized if _CONCRETE_LINE_RE.search(t)]
+    concrete_set = set(id(t) for t in concrete_lines)
+    grade_lines = [
+        t for t in prioritized if id(t) not in concrete_set and _GRADE_LINE_RE.search(t)
+    ]
+    grade_set = set(id(t) for t in grade_lines)
+    other_lines = [
+        t for t in prioritized if id(t) not in concrete_set and id(t) not in grade_set
+    ]
+
+    for group in (concrete_lines, grade_lines, other_lines):
+        for text in group:
+            for m_conc in _CONCRETE_GRADE_RE.finditer(text):
+                if _FASTENER_SUFFIX_RE.match(text[m_conc.end():]):
+                    continue
+                return f"M{m_conc.group(1)}"
+            m_alt = _ALT_CONCRETE_RE.search(text)
+            if m_alt:
+                return re.sub(r"\s+", " ", m_alt.group(1).strip())
+    return None
+
+
+def _extract_default_unit_note(prioritized: list[str]) -> str | None:
+    best: tuple[int, int, int, int, str] | None = None
+    for line_idx, text in enumerate(prioritized):
+        if _ALL_DIMS_NOTE_RE.search(text):
+            tier = 0
+        elif _ANY_DIMS_NOTE_RE.search(text):
+            tier = 1
+        else:
+            tier = 2
+        for pat_idx, (unit_name, pattern) in enumerate(_UNIT_NOTE_PATTERNS):
+            match = pattern.search(text)
+            if match is None:
+                continue
+            cand = (tier, match.start(1), line_idx, pat_idx, unit_name)
+            if best is None or cand < best:
+                best = cand
+    return best[4] if best is not None else None
+
+
 def resolve_sheet_defaults(page: NormalizedPage) -> dict[str, str]:
     """Extract sheet-level concrete_grade, steel_grade, default_unit, and slab_thickness."""
     defaults: dict[str, str] = {}
@@ -475,16 +526,11 @@ def resolve_sheet_defaults(page: NormalizedPage) -> dict[str, str]:
     )
     prioritized = sorted(texts, key=lambda t: (0 if note_keywords.search(t) else 1))
 
-    for text in prioritized:
-        if "concrete_grade" not in defaults:
-            m_conc = _CONCRETE_GRADE_RE.search(text)
-            if m_conc:
-                defaults["concrete_grade"] = f"M{m_conc.group(1)}"
-            else:
-                m_alt = _ALT_CONCRETE_RE.search(text)
-                if m_alt:
-                    defaults["concrete_grade"] = re.sub(r"\s+", " ", m_alt.group(1).strip())
+    concrete_grade = _extract_concrete_grade(prioritized)
+    if concrete_grade is not None:
+        defaults["concrete_grade"] = concrete_grade
 
+    for text in prioritized:
         if "steel_grade" not in defaults:
             m_steel = _STEEL_GRADE_RE.search(text)
             if m_steel:
@@ -494,12 +540,12 @@ def resolve_sheet_defaults(page: NormalizedPage) -> dict[str, str]:
                 m_alt_steel = _ALT_STEEL_RE.search(text)
                 if m_alt_steel:
                     defaults["steel_grade"] = f"Grade {m_alt_steel.group(1)}"
+        if "steel_grade" in defaults:
+            break
 
-        if "default_unit" not in defaults:
-            for unit_name, pattern in _UNIT_NOTE_PATTERNS:
-                if pattern.search(text):
-                    defaults["default_unit"] = unit_name
-                    break
+    unit_note = _extract_default_unit_note(prioritized)
+    if unit_note is not None:
+        defaults["default_unit"] = unit_note
 
     if "default_unit" not in defaults:
         unit_counts: dict[str, int] = {}

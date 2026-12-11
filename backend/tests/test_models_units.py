@@ -376,3 +376,23 @@ class TestUnitsParsersAndFormatter:
             format_in_unit(-1.0, "mm")
         with pytest.raises(ValueError):
             format_in_unit(1.0, "yards")
+
+    def test_ft_in_aliases_negative_zero_rejection_and_12in_carry(self) -> None:
+        # "ft-in" and "ft/in" aliases accepted case-insensitively
+        for alias in ("ft-in", "FT-IN", "ft/in"):
+            parsed = parse_dimension_preserving_unit("9", default_unit=alias)
+            assert parsed.is_valid is True
+            assert parsed.needs_review is False
+            assert parsed.unit == "ft_in"
+            assert parsed.value_m == pytest.approx(0.2286)
+            assert format_in_unit(0.2286, alias) == '9"'
+
+        # Leading-minus zero-foot/zero-inch forms must be rejected & flagged
+        for bad in ('-0 1/2"', "-0'-9\""):
+            res = parse_dimension_preserving_unit(bad)
+            assert res.is_valid is False
+            assert res.needs_review is True
+
+        # Carry 12" cleanly into whole feet
+        assert format_in_unit(0.3047, "ft_in") == "1'-0\""
+        assert format_in_unit(0.6095, "ft_in") == "2'-0\""
