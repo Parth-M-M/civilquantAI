@@ -475,22 +475,19 @@ def _resolve_slab_thickness_for_beam(
 
     same_page = [
         (tok, ref)
-        for sf, pg, _sz, tok, ref in slab_candidates
-        if sf == beam.source_file and pg == beam.page_number
+        for sf, pg, sz, tok, ref in slab_candidates
+        if sf == beam.source_file and pg == beam.page_number and (not beam_zone or not sz)
     ]
     if same_page:
         return same_page[0]
 
     same_file = [
         (tok, ref)
-        for sf, _pg, _sz, tok, ref in slab_candidates
-        if sf == beam.source_file
+        for sf, _pg, sz, tok, ref in slab_candidates
+        if sf == beam.source_file and (not beam_zone or not sz)
     ]
     if same_file:
         return same_file[0]
-
-    if slab_candidates:
-        return (slab_candidates[0][3], slab_candidates[0][4])
 
     local_default = _lookup_sheet_default(
         sheet_defaults, beam.source_file, beam.page_number, "slab_thickness"
@@ -500,6 +497,17 @@ def _resolve_slab_thickness_for_beam(
             _lookup_sheet_default(sheet_defaults, beam.source_file, beam.page_number, "default_unit")
         )
         return _ensure_unit_token(local_default, unit_hint or beam.source_unit), "sheet_defaults"
+
+    same_file_any_zone = [
+        (tok, ref)
+        for sf, _pg, _sz, tok, ref in slab_candidates
+        if sf == beam.source_file
+    ]
+    if same_file_any_zone:
+        return same_file_any_zone[0]
+
+    if slab_candidates:
+        return (slab_candidates[0][3], slab_candidates[0][4])
 
     if sheet_defaults:
         for (sf, pg), defs in sorted(sheet_defaults.items()):

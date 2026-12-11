@@ -250,9 +250,6 @@ class TestResolveConditionalAndDualUnits:
             ("beam_sched.pdf", 1): {"concrete_grade": "M25", "steel_grade": "Fe500"},
             ("notes_only.pdf", 1): {"slab_thickness": "175 mm", "concrete_grade": "M30"},
         }
-        # Test blank beam breadth fallback to sheet_defaults when no matching zone slab or sheet_defaults overrides?
-        # Wait: notes_only.pdf has sheet_defaults["slab_thickness"] = "175 mm", whereas slab_sched.pdf has S1 (150mm) & S2 (125mm).
-        # Let's test both: beam_l1 resolves from matching L1 slab (150mm), and test sheet_defaults fallback separately!
         resolved, _ = resolve_conditional_and_dual_units(rows, sheet_defaults=defaults)
 
         beam_l1 = next(r for r in resolved if r.row_id == "beam_l1")
@@ -260,6 +257,11 @@ class TestResolveConditionalAndDualUnits:
         assert beam_l1.concrete_grade == "M25"
         assert beam_l1.steel_grade == "Fe500"
         assert beam_l1.raw_metadata["normalized_m"]["breadth"] == pytest.approx(0.15, rel=1e-6)
+
+        beam_blank = next(r for r in resolved if r.row_id == "beam_blank")
+        assert beam_blank.breadth == "175 mm"
+        assert beam_blank.concrete_grade == "M30"
+        assert beam_blank.raw_metadata["normalized_m"]["breadth"] == pytest.approx(0.175, rel=1e-6)
 
         # Standalone check for cross-file sheet_defaults["slab_thickness"] when no slab rows exist
         cross_defaults = {
