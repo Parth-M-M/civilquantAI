@@ -689,3 +689,91 @@ def test_image_page_vlm_none_offline_ocr_and_sheet_default_unit_inheritance(
     assert rows[0].status_flag == StatusFlag.EXTRACTED_OFFLINE_FALLBACK
     assert rows[0].manual_review_status == "NEEDS_HUMAN_REVIEW"
     assert any("offline" in w.lower() for w in warnings)
+
+
+def test_offline_rebar_mm_does_not_override_sheet_default_unit_and_cf_footing_mark(
+    tmp_path: Path,
+) -> None:
+    cm_img = _write_blank_page(tmp_path, "cm_footing.png", width_px=1200, height_px=900)
+    ft_img = _write_blank_page(tmp_path, "ft_beam.png", width_px=1200, height_px=900)
+
+    cm_page = NormalizedPage(
+        source_file="footings_cm.pdf",
+        page_number=1,
+        page_kind=PageKind.VECTOR_PDF,
+        sheet_role=SheetRole.SCHEDULE,
+        image_path=str(cm_img),
+        width_px=1200,
+        height_px=900,
+        text_blocks=[
+            TextBlock(
+                text="ALL DIMENSIONS ARE IN CM",
+                bbox_px=BBoxPx(x0=20.0, y0=15.0, x1=360.0, y1=45.0),
+            ),
+            TextBlock(
+                text="FOOTING SCHEDULE",
+                bbox_px=BBoxPx(x0=60.0, y0=55.0, x1=320.0, y1=80.0),
+            ),
+            TextBlock(
+                text="CF1 240x150x50 12mm @ 150mm c/c",
+                bbox_px=BBoxPx(x0=70.0, y0=140.0, x1=580.0, y1=170.0),
+            ),
+        ],
+    )
+    ft_page = NormalizedPage(
+        source_file="beams_ft.dxf",
+        page_number=1,
+        page_kind=PageKind.DXF_SHEET,
+        sheet_role=SheetRole.SCHEDULE,
+        image_path=str(ft_img),
+        width_px=1200,
+        height_px=900,
+        text_blocks=[
+            TextBlock(
+                text="ALL DIMENSIONS IN FT-IN",
+                bbox_px=BBoxPx(x0=20.0, y0=15.0, x1=360.0, y1=45.0),
+            ),
+            TextBlock(
+                text="B1 9x18 8mm @ 150mm c/c",
+                bbox_px=BBoxPx(x0=70.0, y0=140.0, x1=520.0, y1=170.0),
+                source="dxf",
+            ),
+        ],
+    )
+
+    cm_reg = _make_region(
+        "p1_tbl_01",
+        ScheduleKind.FOOTING_SCHEDULE,
+        (50.0, 90.0, 900.0, 400.0),
+        source_file="footings_cm.pdf",
+    )
+    ft_reg = _make_region(
+        "p1_tbl_01",
+        ScheduleKind.BEAM_SCHEDULE,
+        (50.0, 90.0, 900.0, 400.0),
+        source_file="beams_ft.dxf",
+    )
+    packet = IngestPacketResult(packet_id="pkt-unit-cf", pages=[cm_page, ft_page])
+
+    rows, warnings = extract_packet_stage1(
+        packet=packet,
+        table_regions_by_page={
+            ("footings_cm.pdf", 1): [cm_reg],
+            ("beams_ft.dxf", 1): [ft_reg],
+        },
+        vlm_gateway=None,
+    )
+
+    assert len(rows) == 2
+    by_src = {r.source_file: r for r in rows}
+
+    cf_row = by_src["footings_cm.pdf"]
+    assert cf_row.mark == "CF1"
+    assert cf_row.element_type == ElementType.FOOTING
+    assert cf_row.source_unit == "cm"
+
+    ft_row = by_src["beams_ft.dxf"]
+    assert ft_row.mark == "B1"
+    assert ft_row.element_type == ElementType.BEAM
+    assert ft_row.source_unit == "ft_in"
+    assert any("offline" in w.lower() for w in warnings)

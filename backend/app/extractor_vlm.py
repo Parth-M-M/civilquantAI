@@ -209,10 +209,10 @@ def _infer_element_type_from_mark(mark: str, default: ElementType) -> ElementTyp
         return ElementType.BEAM
     if upper.startswith("S"):
         return ElementType.SLAB
+    if upper.startswith(("CF", "PF", "F")):
+        return ElementType.FOOTING
     if upper.startswith("C"):
         return ElementType.COLUMN
-    if upper.startswith(("F", "PF")):
-        return ElementType.FOOTING
     return default
 
 
@@ -743,7 +743,7 @@ def _parse_offline_text_line(
 
     source_unit = _resolve_source_unit(
         None,
-        (width, depth, span, breadth, cleaned),
+        (width, depth, span, breadth),
         sheet_defaults.get("default_unit"),
     )
     is_typ, plan_count = _detect_typical_tag({"raw_tag": cleaned}, mark)
