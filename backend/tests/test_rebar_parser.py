@@ -797,3 +797,89 @@ def test_variant_notations_snapping_packed_dims_and_shear_wall_breadth_height() 
     assert rep.passed is True
     assert rep.violations == []
 
+
+def test_parse_rebar_row_prompt_and_gateway_errors_degrade_gracefully(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.rebar_parser as rp
+
+    unusual_row = _make_row(
+        "R_ERR",
+        ElementType.BEAM,
+        "B_ERR",
+        width="230mm",
+        depth_or_thick="450mm",
+        span_or_length="4.0m",
+        main_rebar_spec="CUSTOM BAR NOTATION",
+        stirrup_or_tie_spec="2L 8mm @ 150mm",
+    )
+
+    # 1. Prompt load failure inside try block degrades cleanly
+    def _boom_prompt(_name: str = "stage4_rebar_mapper") -> str:
+        raise FileNotFoundError("missing prompt")
+
+    monkeypatch.setattr(rp, "load_stage4_prompt", _boom_prompt)
+    gateway = _MockTextJsonGateway(response={"top": {"bar_count": 2, "dia_mm": 16}})
+    mem, _, warns, ai_used = parse_rebar_row(unusual_row, ai_gateway=gateway)
+    assert ai_used is False
+    assert mem.width_m == pytest.approx(0.23, abs=1e-6)
+    assert any("FileNotFoundError" in w for w in warns)
+
+    # 2. Arbitrary gateway exception (TimeoutError) degrades cleanly
+    monkeypatch.undo()
+    timeout_gw = _MockTextJsonGateway(exc=TimeoutError("gateway timed out"))
+    mem2, _, warns2, ai_used2 = parse_rebar_row(unusual_row, ai_gateway=timeout_gw)
+    assert ai_used2 is False
+    assert mem2.width_m == pytest.approx(0.23, abs=1e-6)
+    assert any("TimeoutError" in w for w in warns2)
+
+
+def test_rebar_parser_minor_fixes_metric_sw_equality_mixed_units_and_dup_beam_role() -> None:
+    # 1. Shear wall metric equality when width="250mm" and depth_or_thick="0.25m"
+    sw_row = _make_row(
+        "R_SW_METRIC",
+        ElementType.SHEAR_WALL,
+        "SW_M",
+        width="250mm",
+        depth_or_thick="0.25m",
+        span_or_length="3.6m",
+        breadth="3.2m",
+        main_rebar_spec="2-curtain 12mm @ 150mm",
+        dist_or_sec_rebar_spec="2-curtain 10mm @ 150mm",
+    )
+    sw_raw = row_to_raw_stage3_row(sw_row)
+    assert sw_raw.depth_or_thick == "3.2m"
+    assert sw_raw.breadth == ""
+
+    # 2. Mixed explicit/bare packed dims use source_unit consistently across raw & member
+    mixed_beam = _make_row(
+        "R_MIXED_CM",
+        ElementType.BEAM,
+        "B_MIX",
+        width="25 x 450mm x 4.0m",
+        source_unit="cm",
+        main_rebar_spec="2-16mm top + 3-16mm bot",
+        stirrup_or_tie_spec="2L 8mm @ 150mm",
+    )
+    mem_mix, raw_mix, _, _ = parse_rebar_row(mixed_beam)
+    assert raw_mix.width == "25cm x 450mm x 4.0m"
+    assert mem_mix.width_m == pytest.approx(0.25, abs=1e-6)
+    assert mem_mix.depth_m == pytest.approx(0.45, abs=1e-6)
+    assert mem_mix.length_m == pytest.approx(4.0, abs=1e-6)
+
+    # 3. Duplicate same-role bar group emits warning instead of silent drop
+    dup_beam = _make_row(
+        "R_DUP_ROLE",
+        ElementType.BEAM,
+        "B_DUP",
+        width="230mm",
+        depth_or_thick="450mm",
+        span_or_length="4.0m",
+        main_rebar_spec="2-16mm top + 1-12mm top + 3-16mm bot",
+        stirrup_or_tie_spec="2L 8mm @ 150mm",
+    )
+    mem_dup, _, warns_dup, _ = parse_rebar_row(dup_beam)
+    assert mem_dup.top_bar_count == 2 and mem_dup.top_bar_dia_mm == 16
+    assert any("IGNORED_DUPLICATE_ROLE_REBAR" in w and "top" in w for w in warns_dup)
+
+

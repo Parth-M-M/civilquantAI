@@ -23,7 +23,6 @@ from typing import Any, Protocol
 
 from app.boq_engine import MemberInput, parse_length_to_meters, snap_diameter_mm
 from app.calc_verifier import RawStage3Row
-from app.extractor_vlm import AllAiSlotsFailedError
 from app.models import ElementType, InternalRowState
 from app.units import detect_unit_tag, parse_dimension_preserving_unit, parse_dual_unit_cell
 
@@ -233,31 +232,39 @@ def _attach_unit_if_bare(raw: str, source_unit: str | None) -> str:
         return ""
 
     suffix = _unit_suffix(source_unit)
-    if not suffix:
-        return stripped
 
     if _BARE_NUM_RE.match(stripped):
-        return f"{stripped}{suffix}"
+        return f"{stripped}{suffix}" if suffix else stripped
 
     if "/" in stripped and "'" not in stripped and '"' not in stripped:
         parts = [p.strip() for p in stripped.split("/")]
         if len(parts) == 2 and all(parts) and any(_BARE_NUM_RE.match(p) for p in parts):
-            converted = [f"{p}{suffix}" if _BARE_NUM_RE.match(p) else p for p in parts]
-            if all(
-                detect_unit_tag(c) is not None or parse_dimension_preserving_unit(c).is_valid
-                for c in converted
-            ):
-                return "/".join(converted)
+            part_suffix = suffix
+            if not part_suffix:
+                explicit = [detect_unit_tag(p) for p in parts if detect_unit_tag(p) is not None]
+                part_suffix = _unit_suffix(explicit[-1]) if explicit else ""
+            if part_suffix:
+                converted = [f"{p}{part_suffix}" if _BARE_NUM_RE.match(p) else p for p in parts]
+                if all(
+                    detect_unit_tag(c) is not None or parse_dimension_preserving_unit(c).is_valid
+                    for c in converted
+                ):
+                    return "/".join(converted)
 
     if "(" not in stripped:
         parts = [p.strip() for p in _MULTI_DIM_SPLIT_RE.split(stripped) if p.strip()]
         if len(parts) > 1 and any(_BARE_NUM_RE.match(p) for p in parts):
-            converted = [f"{p}{suffix}" if _BARE_NUM_RE.match(p) else p for p in parts]
-            if all(
-                detect_unit_tag(c) is not None or parse_dimension_preserving_unit(c).is_valid
-                for c in converted
-            ):
-                return " x ".join(converted)
+            part_suffix = suffix
+            if not part_suffix:
+                explicit = [detect_unit_tag(p) for p in parts if detect_unit_tag(p) is not None]
+                part_suffix = _unit_suffix(explicit[-1]) if explicit else ""
+            if part_suffix:
+                converted = [f"{p}{part_suffix}" if _BARE_NUM_RE.match(p) else p for p in parts]
+                if all(
+                    detect_unit_tag(c) is not None or parse_dimension_preserving_unit(c).is_valid
+                    for c in converted
+                ):
+                    return " x ".join(converted)
 
     return stripped
 
@@ -293,8 +300,12 @@ def _parse_dim_list_m(raw: str, source_unit: str | None) -> list[float]:
     parts = [p.strip() for p in _MULTI_DIM_SPLIT_RE.split(_normalize_text(raw)) if p.strip()]
     if not parts:
         return []
-    explicit = [detect_unit_tag(p) for p in parts if detect_unit_tag(p) is not None]
-    default_u = explicit[-1] if explicit else _normalize_source_unit(source_unit)
+    norm_source = _normalize_source_unit(source_unit)
+    if norm_source is not None:
+        default_u: str | None = norm_source
+    else:
+        explicit = [detect_unit_tag(p) for p in parts if detect_unit_tag(p) is not None]
+        default_u = explicit[-1] if explicit else None
     dims: list[float] = []
     for part in parts:
         val = _parse_dim_m(part, default_u)
@@ -650,7 +661,12 @@ def row_to_raw_stage3_row(row: InternalRowState) -> RawStage3Row:
     elif row.element_type == ElementType.SHEAR_WALL:
         # Support stage1_shear_wall_schedule.txt convention where breadth holds height
         # and depth_or_thick is empty or repeats wall thickness.
-        if breadth_str and (not depth_str or depth_str == width_str):
+        thick_m = _parse_dim_m(row.width, unit)
+        height_m = _parse_dim_m(row.depth_or_thick, unit)
+        if breadth_str and (
+            not depth_str
+            or (thick_m > 0.0 and height_m > 0.0 and abs(height_m - thick_m) < 1e-9)
+        ):
             depth_str = breadth_str
             breadth_str = ""
 
@@ -990,17 +1006,40 @@ def _build_beam_member(
             tagged = [t for t in tokens if t.role in {"top", "bot", "extra"}]
             if tagged:
                 for tok in tokens:
-                    if tok.role == "top" and top_cnt == 0:
-                        top_cnt, top_dia = tok.count, tok.dia_mm
-                    elif tok.role == "bot" and bot_cnt == 0:
-                        bot_cnt, bot_dia = tok.count, tok.dia_mm
-                    elif tok.role == "extra" and ext_cnt == 0:
-                        ext_cnt, ext_dia = tok.count, tok.dia_mm
+                    if tok.role == "top":
+                        if top_cnt == 0:
+                            top_cnt, top_dia = tok.count, tok.dia_mm
+                        else:
+                            _add_warning(
+                                warnings,
+                                f"IGNORED_DUPLICATE_ROLE_REBAR:{row.row_id}:top:{tok.count}-{tok.raw_dia_mm:g}mm",
+                            )
+                    elif tok.role == "bot":
+                        if bot_cnt == 0:
+                            bot_cnt, bot_dia = tok.count, tok.dia_mm
+                        else:
+                            _add_warning(
+                                warnings,
+                                f"IGNORED_DUPLICATE_ROLE_REBAR:{row.row_id}:bot:{tok.count}-{tok.raw_dia_mm:g}mm",
+                            )
+                    elif tok.role == "extra":
+                        if ext_cnt == 0:
+                            ext_cnt, ext_dia = tok.count, tok.dia_mm
+                        else:
+                            _add_warning(
+                                warnings,
+                                f"IGNORED_DUPLICATE_ROLE_REBAR:{row.row_id}:extra:{tok.count}-{tok.raw_dia_mm:g}mm",
+                            )
                     elif tok.role in {"thru", ""}:
                         if bot_cnt == 0:
                             bot_cnt, bot_dia = tok.count, tok.dia_mm
                         elif top_cnt == 0:
                             top_cnt, top_dia = tok.count, tok.dia_mm
+                        else:
+                            _add_warning(
+                                warnings,
+                                f"IGNORED_DUPLICATE_ROLE_REBAR:{row.row_id}:{tok.role or 'untagged'}:{tok.count}-{tok.raw_dia_mm:g}mm",
+                            )
             elif len(tokens) == 1:
                 # Single untagged / 'thru' spec goes to bottom_bar_count so total matches
                 # calc_verifier and IS-456 minimum tension steel check uses full bar area.
@@ -1435,7 +1474,6 @@ def parse_rebar_row(
                     f"UNPARSEABLE_REBAR:{row.row_id}:{field_name}:{raw_val!r} (no AI gateway)",
                 )
         else:
-            prompt = load_stage4_prompt("stage4_rebar_mapper")
             payload = {
                 "row_id": row.row_id,
                 "element_type": row.element_type.value,
@@ -1459,16 +1497,17 @@ def parse_rebar_row(
                 "element_type": row.element_type.value,
             }
             try:
+                prompt = load_stage4_prompt("stage4_rebar_mapper")
                 ai_resp = ai_gateway.call_text_json(
                     prompt=prompt,
                     payload=payload,
                     schema_name="stage4_rebar_mapper",
                     metadata=metadata,
                 )
-            except AllAiSlotsFailedError as exc:
+            except Exception as exc:
                 _add_warning(
                     warnings,
-                    f"AllAiSlotsFailedError on {row.row_id}: {exc}; degraded to deterministic partial parse.",
+                    f"{type(exc).__name__} on {row.row_id}: {exc}; degraded to deterministic partial parse.",
                 )
             else:
                 if isinstance(ai_resp, dict):

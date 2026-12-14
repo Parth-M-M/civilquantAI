@@ -24,6 +24,7 @@ from app.exporter import (  # noqa: E402
 from app.extractor_vlm import extract_packet_stage1  # noqa: E402
 from app.ingest import IngestError, ingest_packet  # noqa: E402
 from app.manual_review import (  # noqa: E402
+    ManualEditAuditEntry,
     SignOffGateError,
     export_review_csv,
     import_review_csv,
@@ -31,7 +32,13 @@ from app.manual_review import (  # noqa: E402
     sync_signoff_from_calc_verifier,
     to_calc_signoff_state,
 )
-from app.models import InternalRowState, NormalizedPage, SheetRole, StatusFlag  # noqa: E402
+from app.models import (  # noqa: E402
+    CSV_COLUMNS,
+    InternalRowState,
+    NormalizedPage,
+    SheetRole,
+    StatusFlag,
+)
 from app.normalizer import normalize_stage2a  # noqa: E402
 from app.rebar_parser import parse_verified_rows_to_members  # noqa: E402
 from app.validator import validate_stage2a_rows  # noqa: E402
@@ -51,7 +58,7 @@ def _collect_input_files(input_paths: list[Path]) -> list[Path]:
         if path.is_dir():
             dir_files = sorted(
                 p
-                for p in path.iterdir()
+                for p in path.rglob("*")
                 if p.is_file() and p.suffix.lower() in _SUPPORTED_DIR_EXTS
             )
             collected.extend(dir_files)
@@ -62,14 +69,118 @@ def _collect_input_files(input_paths: list[Path]) -> list[Path]:
     return collected
 
 
+def _disambiguate_source_names(
+    file_paths: list[Path],
+    input_paths: list[Path],
+) -> list[str]:
+    """Build collision-free single-segment source_file names for nested/duplicate inputs."""
+    from collections import Counter
+
+    name_counts = Counter(fp.name.lower() for fp in file_paths)
+    dir_roots = [Path(p).resolve() for p in input_paths if Path(p).is_dir()]
+    seen_lower: set[str] = set()
+    resolved_names: list[str] = []
+
+    for fp in file_paths:
+        if name_counts[fp.name.lower()] == 1 and fp.name.lower() not in seen_lower:
+            seen_lower.add(fp.name.lower())
+            resolved_names.append(fp.name)
+            continue
+
+        fp_resolved = fp.resolve()
+        candidate = fp.name
+        for root in dir_roots:
+            if fp_resolved.is_relative_to(root):
+                rel_parts = fp_resolved.relative_to(root).parts
+                if len(rel_parts) > 1:
+                    candidate = "__".join(rel_parts)
+                break
+        if candidate == fp.name and fp.parent.name:
+            candidate = f"{fp.parent.name}__{fp.name}"
+
+        stem = Path(candidate).stem
+        suffix = Path(candidate).suffix
+        unique = candidate
+        counter = 2
+        while unique.lower() in seen_lower:
+            unique = f"{stem}__{counter}{suffix}"
+            counter += 1
+        seen_lower.add(unique.lower())
+        resolved_names.append(unique)
+
+    return resolved_names
+
+
+def _build_csv_edit_audit_entries(
+    preserve_rows: list[InternalRowState],
+    imported_rows: list[InternalRowState],
+    edited_by: str,
+    job_id: str,
+) -> list[ManualEditAuditEntry]:
+    """Diff imported CSV rows against Stage 2 checkpoint rows into audit entries."""
+    if not preserve_rows:
+        return []
+
+    prev_by_id = {r.row_id: r for r in preserve_rows}
+    curr_by_id = {r.row_id: r for r in imported_rows}
+    entries: list[ManualEditAuditEntry] = []
+
+    for row in imported_rows:
+        prev = prev_by_id.get(row.row_id)
+        if prev is None:
+            entries.append(
+                ManualEditAuditEntry(
+                    job_id=job_id,
+                    row_id=row.row_id,
+                    field_name="__row_added__",
+                    old_val="",
+                    new_val=json.dumps(row.to_csv_dict(), sort_keys=True),
+                    edited_by=edited_by,
+                )
+            )
+            continue
+
+        old_dict = prev.to_csv_dict()
+        new_dict = row.to_csv_dict()
+        for col in CSV_COLUMNS:
+            if old_dict[col] != new_dict[col]:
+                entries.append(
+                    ManualEditAuditEntry(
+                        job_id=job_id,
+                        row_id=row.row_id,
+                        field_name=col,
+                        old_val=old_dict[col],
+                        new_val=new_dict[col],
+                        edited_by=edited_by,
+                    )
+                )
+
+    for prev in preserve_rows:
+        if prev.row_id not in curr_by_id:
+            entries.append(
+                ManualEditAuditEntry(
+                    job_id=job_id,
+                    row_id=prev.row_id,
+                    field_name="__row_removed__",
+                    old_val=json.dumps(prev.to_csv_dict(), sort_keys=True),
+                    new_val="",
+                    edited_by=edited_by,
+                )
+            )
+
+    return entries
+
+
 def run_pause_for_review(input_paths: list[Path], output_dir: Path) -> dict[str, Any]:
     """Run Stages 0-2 offline and emit takeoff_review.csv + stage2_checkpoint.json."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     file_paths = _collect_input_files(input_paths)
+    source_names = _disambiguate_source_names(file_paths, input_paths)
     files_payload: list[tuple[str, bytes, SheetRole | None]] = [
-        (fp.name, fp.read_bytes(), None) for fp in file_paths
+        (src_name, fp.read_bytes(), None)
+        for src_name, fp in zip(source_names, file_paths)
     ]
 
     packet = ingest_packet(files_payload, out_dir / "ingest_pages")
@@ -190,7 +301,7 @@ def run_resume_from_csv(
     effective_ack = [str(w).strip() for w in (acknowledged_warnings or []) if str(w).strip()]
     if allow_review_ack:
         for row in rows:
-            if row.manual_review_status == "VERIFIED" and row.status_flag != StatusFlag.OK:
+            if row.manual_review_status.strip().upper() == "VERIFIED" and row.status_flag != StatusFlag.OK:
                 token = f"{row.row_id}:{row.status_flag.value}"
                 if token not in effective_ack:
                     effective_ack.append(token)
@@ -218,7 +329,11 @@ def run_resume_from_csv(
         calc_signoff,
     )
     signoff = sync_signoff_from_calc_verifier(signoff, updated_calc_signoff)
-    assert_stage5_unlocked(rows, signoff, baseline_report)
+    assert_stage5_unlocked(rows, signoff, baseline_report, boq_result=boq_result)
+
+    audit_entries = _build_csv_edit_audit_entries(
+        preserve_rows, rows, edited_by=signer, job_id=resolved_job_id
+    )
 
     advisory_report = generate_advisory_report(
         bridge.members,
@@ -246,6 +361,7 @@ def run_resume_from_csv(
         job_id=resolved_job_id,
         advisory_report=advisory_report,
         project_meta=project_meta,
+        audit_entries=audit_entries,
         pages_by_key=pages_by_key,
     )
 
@@ -310,6 +426,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Acknowledge blocking REVIEW_* flags on rows explicitly marked VERIFIED in CSV.",
     )
     parser.add_argument(
+        "--mix-mode",
+        type=str,
+        default="nominal_m20",
+        help="Concrete mix mode: nominal_m20, design, or custom (default: nominal_m20).",
+    )
+    parser.add_argument(
+        "--cement-kg-per-m3",
+        type=float,
+        default=None,
+        help="Cement dosage (kg/m3) used when --mix-mode is design.",
+    )
+    parser.add_argument(
+        "--bags-per-m3",
+        type=float,
+        default=None,
+        help="Cement bags per m3 used when --mix-mode is custom.",
+    )
+    parser.add_argument(
         "--concrete-grade",
         type=str,
         default="M20",
@@ -363,9 +497,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         mix_config = MixConfig(
+            mode=args.mix_mode,
             concrete_grade=args.concrete_grade,
             steel_grade=args.steel_grade,
             wastage_percent=args.wastage_percent,
+            cement_kg_per_m3=args.cement_kg_per_m3,
+            bags_per_m3=args.bags_per_m3,
         )
         result = run_resume_from_csv(
             csv_path=args.resume_from_csv,

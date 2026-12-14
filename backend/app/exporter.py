@@ -117,6 +117,15 @@ _INT_FIELDS: tuple[str, ...] = (
 )
 
 
+_FATAL_BOQ_WARNINGS: frozenset[str] = frozenset(
+    {
+        "INVALID_DIMENSION",
+        "NON_POSITIVE_QTY",
+        "INVALID_SPACING_OR_DIA",
+    }
+)
+
+
 class Stage5ExportBlockedError(RuntimeError):
     """Raised when Stage 5 export is attempted without valid sign-off and baseline unlock."""
 
@@ -125,8 +134,9 @@ def assert_stage5_unlocked(
     rows: list[InternalRowState],
     signoff: ManualSignOffRecord | None,
     baseline_report: BaselineVerificationReport | None,
+    boq_result: BoqResult | None = None,
 ) -> None:
-    """Enforce Stage 3 SHA-256 sign-off and Stage 4C baseline unlock before Stage 5 exports."""
+    """Enforce Stage 3 SHA-256 sign-off, Stage 4C baseline unlock, and fatal BOQ checks."""
     if signoff is None:
         raise Stage5ExportBlockedError(
             "Stage 5 export blocked: missing Stage 3 manual sign-off record."
@@ -150,6 +160,20 @@ def assert_stage5_unlocked(
         raise Stage5ExportBlockedError(
             f"Stage 5 export blocked: Stage 3 sign-off gate failed ({gate_reason})."
         )
+
+    if boq_result is not None:
+        seen_fatal: list[str] = []
+        for w in boq_result.warnings:
+            if w in _FATAL_BOQ_WARNINGS and w not in seen_fatal:
+                seen_fatal.append(w)
+        for member in boq_result.members:
+            for w in member.warnings:
+                if w in _FATAL_BOQ_WARNINGS and w not in seen_fatal:
+                    seen_fatal.append(w)
+        if seen_fatal:
+            raise Stage5ExportBlockedError(
+                f"Stage 5 export blocked: fatal BOQ geometry/input warnings {seen_fatal}."
+            )
 
 
 def _safe_slug(raw: str, fallback: str = "item") -> str:
@@ -179,7 +203,8 @@ def _coerce_dia_mm(raw: float | int | str | None) -> int:
         if not math.isfinite(val) or val <= 0.0:
             return 0
         return snap_diameter_mm(val)
-    return snap_diameter_mm(raw)
+    cleaned = re.sub(r"\s*mm\s*$", "", str(raw).strip(), flags=re.IGNORECASE)
+    return snap_diameter_mm(cleaned)
 
 
 def _coerce_qty(raw: float | int | None) -> int | float:
@@ -808,7 +833,7 @@ def export_stage5_bundle(
     pages_by_key: dict[tuple[str, int], NormalizedPage] | None = None,
 ) -> dict[str, Path]:
     """Export all Stage 5 procurement and audit artifacts after enforcing Stage 3+4C gates."""
-    assert_stage5_unlocked(rows, signoff, baseline_report)
+    assert_stage5_unlocked(rows, signoff, baseline_report, boq_result=boq_result)
     assert signoff is not None and baseline_report is not None
 
     out_dir = Path(output_dir)

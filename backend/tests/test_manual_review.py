@@ -460,3 +460,173 @@ def test_bare_unit_edit_and_preapplied_patch_revert() -> None:
     assert reverted[0].verifier_status == "VERIFIED"
     assert len(entries) == 1
 
+
+def test_import_csv_and_signoff_reject_malformed_missing_and_bare_unit_bypass(
+    tmp_path: Path,
+) -> None:
+    # 1. Tampered CSV rows claiming status_flag="OK" & manual_review_status="VERIFIED"
+    bypass_cases = [
+        ("bad_dim", {"width": "bad_dim", "source_unit": "mm"}),
+        ("missing_beam_width", {"width": "", "source_unit": "mm"}),
+        ("bare_no_unit", {"width": "250", "source_unit": ""}),
+        ("zero_dim", {"width": "0mm", "source_unit": "mm"}),
+        ("m15_grade", {"concrete_grade": "M15", "source_unit": "mm"}),
+    ]
+    for label, overrides in bypass_cases:
+        row = _make_row(
+            row_id=f"r_{label}",
+            status_flag=StatusFlag.OK,
+            manual_review_status="VERIFIED",
+            **overrides,
+        )
+        csv_path = tmp_path / f"{label}.csv"
+        export_review_csv([row], csv_path)
+
+        imported = import_review_csv(csv_path)
+        assert imported[0].status_flag != StatusFlag.OK
+        assert imported[0].manual_review_status == "NEEDS_HUMAN_REVIEW"
+
+        with pytest.raises(SignOffGateError):
+            sign_off_review(imported, signed_by="eng@civilquant.local")
+
+        # Direct in-memory sign_off_review must also block even if status_flag/manual_review_status were forged
+        with pytest.raises(SignOffGateError):
+            sign_off_review([row], signed_by="eng@civilquant.local")
+
+    # 2. Fatal geometry (unparseable/missing) cannot be bypassed even with acknowledged_flag / acknowledged_warnings
+    fatal_ack_row = _make_row(
+        row_id="r_fatal_ack",
+        width="bad_dim",
+        status_flag=StatusFlag.REVIEW_UNIT,
+        manual_review_status="VERIFIED",
+        raw_metadata={"acknowledged_flag": "REVIEW_UNIT"},
+    )
+    with pytest.raises(SignOffGateError):
+        sign_off_review(
+            [fatal_ack_row],
+            signed_by="eng@civilquant.local",
+            acknowledged_warnings=["r_fatal_ack:REVIEW_UNIT", "REVIEW_UNIT"],
+        )
+
+    # 3. EXCLUDED rows with bad geometry are skipped and do not block valid active rows
+    valid_active = _make_row(row_id="r_ok", manual_review_status=" verified ")
+    excluded_bad = _make_row(
+        row_id="r_excl",
+        width="bad_dim",
+        concrete_grade="M15",
+        manual_review_status=" excluded ",
+    )
+    excl_csv = tmp_path / "with_excluded.csv"
+    export_review_csv([valid_active, excluded_bad], excl_csv)
+    imported_excl = import_review_csv(excl_csv)
+    assert imported_excl[1].status_flag == StatusFlag.OK
+    record = sign_off_review(imported_excl, signed_by="eng@civilquant.local")
+    assert record.is_valid is True
+
+
+def test_revalidate_edited_row_supports_compound_and_staircase_formats() -> None:
+    rows = [
+        _make_row(
+            row_id="f1",
+            element_type=ElementType.FOOTING,
+            mark="F1",
+            width="2.0m",
+            depth_or_thick="0.25m/0.55m",
+            span_or_length="2.0m",
+            breadth="2.0m",
+            source_unit="m",
+        ),
+        _make_row(
+            row_id="b_dual",
+            element_type=ElementType.BEAM,
+            mark="B1",
+            width='9" (230mm)',
+            depth_or_thick="450mm",
+            span_or_length="4.5m",
+            source_unit="mm",
+        ),
+        _make_row(
+            row_id="st1",
+            element_type=ElementType.STAIRCASE,
+            mark="ST1",
+            width="1.2m",
+            depth_or_thick="0.15m",
+            span_or_length="3.0m",
+            breadth="rise 1.65m; 11 steps, 1 landing 1.2m",
+            source_unit="m",
+        ),
+        _make_row(
+            row_id="b_packed",
+            element_type=ElementType.BEAM,
+            mark="B2",
+            width="230 x 450 x 4000",
+            depth_or_thick="",
+            span_or_length="",
+            source_unit="mm",
+        ),
+    ]
+
+    for row_id in ("f1", "b_dual", "st1", "b_packed"):
+        edited, _ = edit_row_fields(
+            rows,
+            row_id,
+            {"concrete_grade": "M30"},
+            edited_by="eng@civilquant.local",
+        )
+        target = next(r for r in edited if r.row_id == row_id)
+        assert target.status_flag == StatusFlag.OK, f"{row_id} unexpectedly flipped to {target.status_flag}"
+        assert target.manual_review_status == "READY_FOR_REVIEW"
+
+
+def test_stale_blanket_acknowledgement_blocked_and_cleared_on_edit() -> None:
+    # Blanket acknowledged_review_flag=True without matching acknowledged_flag must NOT bypass sign-off
+    stale_row = _make_row(
+        row_id="r_stale",
+        status_flag=StatusFlag.REVIEW_GRADE,
+        manual_review_status="VERIFIED",
+        raw_metadata={"acknowledged_review_flag": True, "acknowledged_flag": "REVIEW_UNIT"},
+    )
+    with pytest.raises(SignOffGateError):
+        sign_off_review([stale_row], signed_by="eng@civilquant.local")
+
+    # Editing an acknowledged REVIEW_DIMENSION row to M15 clears stale acknowledgement metadata
+    ack_row = _make_row(
+        row_id="r_ack",
+        status_flag=StatusFlag.REVIEW_DIMENSION,
+        manual_review_status="VERIFIED",
+        raw_metadata={"acknowledged_flag": "REVIEW_DIMENSION", "acknowledged_review_flag": True},
+    )
+    edited_m15, _ = edit_row_fields(
+        [ack_row],
+        "r_ack",
+        {"concrete_grade": "M15"},
+        edited_by="eng@civilquant.local",
+    )
+    assert edited_m15[0].status_flag == StatusFlag.REVIEW_GRADE
+    assert "acknowledged_flag" not in edited_m15[0].raw_metadata
+    assert "acknowledged_review_flag" not in edited_m15[0].raw_metadata
+
+
+def test_split_bay_row_handles_none_row_id_and_import_rejects_duplicate_row_id(
+    tmp_path: Path,
+) -> None:
+    rows = [_make_row(row_id="r1", mark="S1", span_or_length="8000mm")]
+    split_rows, _ = split_bay_row(
+        rows,
+        "r1",
+        [
+            {"row_id": None, "mark": "S1-A", "span_or_length": "4000mm"},  # type: ignore[dict-item]
+            {"row_id": None, "mark": "S1-B", "span_or_length": "4000mm"},  # type: ignore[dict-item]
+        ],
+        edited_by="eng@civilquant.local",
+    )
+    assert len(split_rows) == 3
+
+    dup_csv = tmp_path / "dup.csv"
+    r_a = _make_row(row_id="dup_id", mark="B1")
+    r_b = _make_row(row_id="dup_id", mark="B2")
+    export_review_csv([r_a, r_b], dup_csv)
+    with pytest.raises((ValueError, SignOffGateError), match="Duplicate row_id"):
+        import_review_csv(dup_csv)
+
+

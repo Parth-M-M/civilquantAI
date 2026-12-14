@@ -425,3 +425,239 @@ class TestResumeFromCsvCLI:
         assert not (out_dir / "boq_report.pdf").exists()
         assert not (out_dir / "bbs.csv").exists()
         assert not list(out_dir.glob("*.cqoffline.json"))
+
+    def test_resume_blocks_forged_ok_verified_csv_with_bad_missing_or_bare_dims(
+        self, tmp_path: Path
+    ) -> None:
+        cases = [
+            ("bad_dim", {"width": "bad_dim", "source_unit": "mm"}),
+            ("blank_width", {"width": "", "source_unit": "mm"}),
+            ("bare_no_unit", {"width": "250", "source_unit": ""}),
+        ]
+        for label, overrides in cases:
+            csv_path = tmp_path / f"{label}.csv"
+            row = {
+                "row_id": f"r_{label}",
+                "source_file": "sheet.dxf",
+                "page_number": "1",
+                "sheet_role": "SCHEDULE",
+                "element_type": "BEAM",
+                "mark": "B1",
+                "zone_or_level": "L1",
+                "width": "230mm",
+                "depth_or_thick": "450mm",
+                "span_or_length": "4.5m",
+                "breadth": "150mm",
+                "plan_count": "1",
+                "concrete_grade": "M25",
+                "steel_grade": "Fe500",
+                "main_rebar_spec": "2-16mm top, 3-16mm bot",
+                "dist_or_sec_rebar_spec": "",
+                "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+                "source_unit": "mm",
+                "status_flag": "OK",
+                "manual_review_status": "VERIFIED",
+            }
+            row.update(overrides)
+            with csv_path.open("w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS), lineterminator="\n")
+                writer.writeheader()
+                writer.writerow(row)
+
+            out_dir = tmp_path / f"out_{label}"
+            rc = run_pipeline.main(
+                [
+                    "--resume-from-csv",
+                    str(csv_path),
+                    "--user",
+                    "engineer@example.com",
+                    "--output-dir",
+                    str(out_dir),
+                ]
+            )
+            assert rc != 0
+            assert not (out_dir / "boq_report.pdf").exists()
+            assert not (out_dir / "bbs.csv").exists()
+            assert not list(out_dir.glob("*.cqoffline.json"))
+
+    def test_resume_records_csv_edit_diffs_in_audit_json(self, tmp_path: Path) -> None:
+        in_dir = tmp_path / "drawings"
+        in_dir.mkdir()
+        _write_sample_dxf(in_dir / "beam_packet.dxf")
+        pause_dir = tmp_path / "pause_out"
+        assert run_pipeline.main(["--pause-for-review", str(in_dir), "--output-dir", str(pause_dir)]) == 0
+
+        csv_path = pause_dir / "takeoff_review.csv"
+        ckpt_path = pause_dir / "stage2_checkpoint.json"
+        with csv_path.open("r", encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert len(rows) >= 1
+
+        orig_row0 = dict(rows[0])
+        rows[0]["width"] = "300mm"
+        rows[0]["depth_or_thick"] = "500mm"
+        rows[0]["span_or_length"] = "5.0m"
+        rows[0]["breadth"] = "150mm"
+        rows[0]["plan_count"] = "2"
+        rows[0]["concrete_grade"] = "M25"
+        rows[0]["steel_grade"] = "Fe500"
+        rows[0]["main_rebar_spec"] = "2-16mm top, 3-16mm bot"
+        rows[0]["stirrup_or_tie_spec"] = "2L 8mm @ 150mm"
+        rows[0]["status_flag"] = "OK"
+        rows[0]["manual_review_status"] = "VERIFIED"
+        for r in rows[1:]:
+            r["manual_review_status"] = "EXCLUDED"
+
+        # Add a manual CSV row as well
+        rows.append(
+            {
+                "row_id": "manual_extra_1",
+                "source_file": orig_row0["source_file"],
+                "page_number": "1",
+                "sheet_role": "SCHEDULE",
+                "element_type": "BEAM",
+                "mark": "B_ADD",
+                "zone_or_level": "L1",
+                "width": "230mm",
+                "depth_or_thick": "450mm",
+                "span_or_length": "4.0m",
+                "breadth": "150mm",
+                "plan_count": "1",
+                "concrete_grade": "M25",
+                "steel_grade": "Fe500",
+                "main_rebar_spec": "2-16mm top, 3-16mm bot",
+                "dist_or_sec_rebar_spec": "",
+                "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+                "source_unit": "mm",
+                "status_flag": "OK",
+                "manual_review_status": "VERIFIED",
+            }
+        )
+
+        with csv_path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS), lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+
+        stage5_dir = tmp_path / "stage5_diff"
+        rc = run_pipeline.main(
+            [
+                "--resume-from-csv",
+                str(csv_path),
+                "--user",
+                "auditor@example.com",
+                "--checkpoint",
+                str(ckpt_path),
+                "--output-dir",
+                str(stage5_dir),
+            ]
+        )
+        assert rc == 0
+        audit = json.loads((stage5_dir / "audit.json").read_text(encoding="utf-8"))
+        entries = audit["edit_audit_entries"]
+        assert len(entries) >= 2
+        assert any(
+            e["row_id"] == orig_row0["row_id"]
+            and e["field_name"] == "width"
+            and e["new_val"] == "300mm"
+            and e["edited_by"] == "auditor@example.com"
+            for e in entries
+        )
+        assert any(
+            e["row_id"] == "manual_extra_1"
+            and e["field_name"] == "__row_added__"
+            and e["edited_by"] == "auditor@example.com"
+            for e in entries
+        )
+
+    def test_pause_disambiguates_duplicate_basenames_and_cli_exposes_mix_options(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. Nested duplicate basenames across subdirectories
+        sub_a = tmp_path / "pkt" / "tower_a"
+        sub_b = tmp_path / "pkt" / "tower_b"
+        sub_a.mkdir(parents=True)
+        sub_b.mkdir(parents=True)
+        _write_sample_dxf(sub_a / "beam.dxf", "B1 230x450mm M25 Fe500 2-16mm 2L-8mm@150mm")
+        _write_sample_dxf(sub_b / "beam.dxf", "B2 300x500mm M25 Fe500 2-16mm 2L-8mm@150mm")
+
+        pause_dir = tmp_path / "pause_nested"
+        rc_pause = run_pipeline.main(
+            ["--pause-for-review", str(tmp_path / "pkt"), "--output-dir", str(pause_dir)]
+        )
+        assert rc_pause == 0
+        ckpt = json.loads((pause_dir / "stage2_checkpoint.json").read_text(encoding="utf-8"))
+        source_files = {p["source_file"] for p in ckpt["pages"]}
+        assert len(source_files) == 2
+        assert any("tower_a" in sf for sf in source_files)
+        assert any("tower_b" in sf for sf in source_files)
+
+        # 2. --mix-mode design & --cement-kg-per-m3 CLI options
+        csv_path = tmp_path / "mix_cli.csv"
+        row = {
+            "row_id": "r_mix",
+            "source_file": "sheet.dxf",
+            "page_number": "1",
+            "sheet_role": "SCHEDULE",
+            "element_type": "BEAM",
+            "mark": "B1",
+            "zone_or_level": "L1",
+            "width": "230mm",
+            "depth_or_thick": "450mm",
+            "span_or_length": "4.5m",
+            "breadth": "150mm",
+            "plan_count": "1",
+            "concrete_grade": "M25",
+            "steel_grade": "Fe500",
+            "main_rebar_spec": "2-16mm top, 3-16mm bot",
+            "dist_or_sec_rebar_spec": "",
+            "stirrup_or_tie_spec": "2L 8mm @ 150mm",
+            "source_unit": "mm",
+            "status_flag": "OK",
+            "manual_review_status": "VERIFIED",
+        }
+        with csv_path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(CSV_COLUMNS), lineterminator="\n")
+            writer.writeheader()
+            writer.writerow(row)
+
+        out_design = tmp_path / "out_design"
+        rc_design = run_pipeline.main(
+            [
+                "--resume-from-csv",
+                str(csv_path),
+                "--user",
+                "eng@example.com",
+                "--mix-mode",
+                "design",
+                "--cement-kg-per-m3",
+                "380",
+                "--output-dir",
+                str(out_design),
+            ]
+        )
+        assert rc_design == 0
+        cq = json.loads(next(out_design.glob("*.cqoffline.json")).read_text(encoding="utf-8"))
+        assert cq["mix_config"]["mode"] == "design"
+        assert cq["mix_config"]["cement_kg_per_m3"] == pytest.approx(380.0)
+
+        out_custom = tmp_path / "out_custom"
+        rc_custom = run_pipeline.main(
+            [
+                "--resume-from-csv",
+                str(csv_path),
+                "--user",
+                "eng@example.com",
+                "--mix-mode",
+                "custom",
+                "--bags-per-m3",
+                "8.5",
+                "--output-dir",
+                str(out_custom),
+            ]
+        )
+        assert rc_custom == 0
+        cq_c = json.loads(next(out_custom.glob("*.cqoffline.json")).read_text(encoding="utf-8"))
+        assert cq_c["mix_config"]["mode"] == "custom"
+        assert cq_c["mix_config"]["bags_per_m3"] == pytest.approx(8.5)
+

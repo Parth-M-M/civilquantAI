@@ -15,7 +15,12 @@ from collections import Counter
 from pydantic import BaseModel, Field
 
 from app.models import ElementType, InternalRowState, StatusFlag
-from app.units import ParsedDimension, parse_dimension_preserving_unit, parse_dual_unit_cell
+from app.units import (
+    ParsedDimension,
+    detect_unit_tag,
+    parse_dimension_preserving_unit,
+    parse_dual_unit_cell,
+)
 
 IS456_M15_WARNING: str = "IS 456: Minimum RCC grade is M20; M15 is PCC-only"
 
@@ -164,6 +169,19 @@ _COMPOUND_FT_IN_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_NUM_RE = re.compile(r"^\s*[+-]?\d+(?:\.\d+)?\s*$")
+_STAIR_BREADTH_NOTE_RE = re.compile(
+    r"\b(?:rise|riser|tread|steps?|landings?)\b",
+    re.IGNORECASE,
+)
+
+FATAL_GEOMETRY_ISSUE_CODES: frozenset[str] = frozenset(
+    {
+        "UNIT_UNPARSEABLE",
+        "DUAL_UNIT_CONFLICT",
+        "DIMENSION_NON_POSITIVE",
+        "MISSING_REQUIRED_DIMENSION",
+    }
+)
 
 
 class ValidationIssue(BaseModel):
@@ -271,6 +289,181 @@ def _check_parsed_bounds(
         )
 
 
+def _split_packed_dims(normalized: str) -> list[str]:
+    """Split a dimension expression on x / × / * outside parentheses."""
+    parts: list[str] = []
+    depth = 0
+    last = 0
+    n = len(normalized)
+    for i, ch in enumerate(normalized):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in {"x", "X", "\u00d7", "*"}:
+            if ch in {"x", "X"}:
+                prev_alpha = i > 0 and normalized[i - 1].isascii() and normalized[i - 1].isalpha()
+                next_alpha_or_end = i + 1 >= n or (
+                    normalized[i + 1].isascii() and normalized[i + 1].isalpha()
+                )
+                if prev_alpha and next_alpha_or_end:
+                    continue
+            parts.append(normalized[last:i].strip())
+            last = i + 1
+    parts.append(normalized[last:].strip())
+    return parts
+
+
+def _parse_dim_cell_for_validation(
+    row: InternalRowState,
+    field_name: str,
+    raw_val: str,
+    default_unit: str | None,
+) -> tuple[list[tuple[str, ParsedDimension]], set[str], tuple[StatusFlag, str, str] | None]:
+    """Parse one dimension cell (supporting dual-unit, sloped '/', and packed 'x' forms)."""
+    if not raw_val.strip():
+        return [], set(), None
+
+    if row.element_type == ElementType.STAIRCASE and field_name == "breadth":
+        if _STAIR_BREADTH_NOTE_RE.search(raw_val):
+            return [], set(), None
+
+    normalized = _normalize_unicode_dashes(raw_val)
+
+    if _PAREN_DUAL_RE.match(normalized):
+        parsed_list = parse_dual_unit_cell(raw_val)
+        if not parsed_list or any(d.needs_review or not d.is_valid for d in parsed_list):
+            return (
+                [],
+                set(),
+                (
+                    StatusFlag.REVIEW_UNIT,
+                    "DUAL_UNIT_CONFLICT",
+                    f"Dual-unit conflict or unparseable cell in {field_name}: {raw_val!r}.",
+                ),
+            )
+        if field_name == "width" and len(parsed_list) in (2, 3):
+            target_fields = ("width", "depth_or_thick", "span_or_length")[: len(parsed_list)]
+            return list(zip(target_fields, parsed_list)), set(target_fields), None
+        return [(field_name, d) for d in parsed_list], {field_name}, None
+
+    if (
+        row.element_type == ElementType.FOOTING
+        and field_name == "depth_or_thick"
+        and "/" in normalized
+        and "'" not in normalized
+        and '"' not in normalized
+    ):
+        parts = [p.strip() for p in normalized.split("/")]
+        if len(parts) != 2 or not all(parts):
+            return (
+                [],
+                set(),
+                (
+                    StatusFlag.REVIEW_UNIT,
+                    "UNIT_UNPARSEABLE",
+                    f"Cannot resolve unit for {field_name}={raw_val!r} (source_unit={row.source_unit!r}).",
+                ),
+            )
+        parsed_parts: list[ParsedDimension] = []
+        for part in parts:
+            parsed = parse_dimension_preserving_unit(part, default_unit=default_unit)
+            if parsed.is_valid:
+                parsed_parts.append(parsed)
+            elif _is_non_positive_with_valid_unit(part, default_unit):
+                return (
+                    [],
+                    set(),
+                    (
+                        StatusFlag.REVIEW_DIMENSION,
+                        "DIMENSION_NON_POSITIVE",
+                        f"{row.element_type.value}.{field_name} must be > 0, got {raw_val!r}.",
+                    ),
+                )
+            else:
+                return (
+                    [],
+                    set(),
+                    (
+                        StatusFlag.REVIEW_UNIT,
+                        "UNIT_UNPARSEABLE",
+                        f"Cannot resolve unit for {field_name}={raw_val!r} (source_unit={row.source_unit!r}).",
+                    ),
+                )
+        return [(field_name, p) for p in parsed_parts], {field_name}, None
+
+    packed_parts = _split_packed_dims(normalized)
+    if len(packed_parts) > 1:
+        if any(not p for p in packed_parts):
+            return (
+                [],
+                set(),
+                (
+                    StatusFlag.REVIEW_UNIT,
+                    "UNIT_UNPARSEABLE",
+                    f"Cannot resolve unit for {field_name}={raw_val!r} (source_unit={row.source_unit!r}).",
+                ),
+            )
+        if default_unit is not None:
+            group_default = default_unit
+        else:
+            explicit = [detect_unit_tag(p) for p in packed_parts if detect_unit_tag(p) is not None]
+            group_default = explicit[-1] if explicit else None
+        parsed_packed: list[ParsedDimension] = []
+        for part in packed_parts:
+            parsed = parse_dimension_preserving_unit(part, default_unit=group_default)
+            if parsed.is_valid:
+                parsed_packed.append(parsed)
+            elif _is_non_positive_with_valid_unit(part, group_default):
+                return (
+                    [],
+                    set(),
+                    (
+                        StatusFlag.REVIEW_DIMENSION,
+                        "DIMENSION_NON_POSITIVE",
+                        f"{row.element_type.value}.{field_name} must be > 0, got {raw_val!r}.",
+                    ),
+                )
+            else:
+                return (
+                    [],
+                    set(),
+                    (
+                        StatusFlag.REVIEW_UNIT,
+                        "UNIT_UNPARSEABLE",
+                        f"Cannot resolve unit for {field_name}={raw_val!r} (source_unit={row.source_unit!r}).",
+                    ),
+                )
+        if field_name == "width" and len(parsed_packed) in (2, 3):
+            target_fields = ("width", "depth_or_thick", "span_or_length")[: len(parsed_packed)]
+            return list(zip(target_fields, parsed_packed)), set(target_fields), None
+        return [(field_name, p) for p in parsed_packed], {field_name}, None
+
+    parsed = parse_dimension_preserving_unit(raw_val, default_unit=default_unit)
+    if parsed.is_valid:
+        return [(field_name, parsed)], {field_name}, None
+
+    if _is_non_positive_with_valid_unit(normalized, default_unit):
+        return (
+            [],
+            set(),
+            (
+                StatusFlag.REVIEW_DIMENSION,
+                "DIMENSION_NON_POSITIVE",
+                f"{row.element_type.value}.{field_name} must be > 0, got {raw_val!r}.",
+            ),
+        )
+    return (
+        [],
+        set(),
+        (
+            StatusFlag.REVIEW_UNIT,
+            "UNIT_UNPARSEABLE",
+            f"Cannot resolve unit for {field_name}={raw_val!r} (source_unit={row.source_unit!r}).",
+        ),
+    )
+
+
 def _check_dimensions_and_units(
     row: InternalRowState,
     row_issues: list[ValidationIssue],
@@ -303,9 +496,67 @@ def _check_dimensions_and_units(
     bounds_map = ELEMENT_DIMENSION_BOUNDS_MM[row.element_type]
     default_unit = row.source_unit.strip() if _is_known_source_unit(row.source_unit) else None
 
+    covered_fields: set[str] = set()
+    parsed_entries: list[tuple[str, ParsedDimension]] = []
+    for field_name in _DIM_FIELDS:
+        raw_val = getattr(row, field_name, "").strip()
+        if not raw_val:
+            continue
+
+        pairs, covered, err = _parse_dim_cell_for_validation(
+            row, field_name, raw_val, default_unit
+        )
+        covered_fields.update(covered)
+        if err is not None:
+            flag, code, msg = err
+            candidate_flags.add(flag)
+            row_issues.append(
+                ValidationIssue(
+                    row_id=row.row_id,
+                    code=code,
+                    severity="ERROR",
+                    field_name=field_name,
+                    message=msg,
+                )
+            )
+            continue
+
+        parsed_entries.extend(pairs)
+
+    sw_width_mm: float | None = None
+    if row.element_type == ElementType.SHEAR_WALL:
+        for tf, p in parsed_entries:
+            if tf == "width":
+                sw_width_mm = p.value_mm
+                break
+
+    for target_field, parsed in parsed_entries:
+        bounds = bounds_map.get(target_field)
+        if (
+            row.element_type == ElementType.SHEAR_WALL
+            and target_field == "depth_or_thick"
+            and not row.breadth.strip()
+            and sw_width_mm is not None
+            and abs(parsed.value_mm - sw_width_mm) > 1e-6
+        ):
+            # When breadth is omitted on a shear wall, depth_or_thick holds wall height
+            # (rebar_parser._build_shear_wall_member convention) rather than wall thickness.
+            bounds = bounds_map.get("breadth")
+        _check_parsed_bounds(
+            row,
+            target_field,
+            parsed,
+            bounds,
+            row_issues,
+            candidate_flags,
+        )
+
     if row.status_flag != StatusFlag.PLAN_TAG_ONLY:
         for group in _REQUIRED_DIM_GROUPS[row.element_type]:
-            if not any(getattr(row, fname, "").strip() for fname in group):
+            if not any(
+                getattr(row, fname, "").strip() or fname in covered_fields
+                for fname in group
+            ):
                 candidate_flags.add(StatusFlag.REVIEW_DIMENSION)
                 field_label = group[0] if len(group) == 1 else "/".join(group)
                 row_issues.append(
@@ -321,70 +572,17 @@ def _check_dimensions_and_units(
                     )
                 )
 
-    for field_name in _DIM_FIELDS:
-        raw_val = getattr(row, field_name, "").strip()
-        if not raw_val:
-            continue
-        # Staircase breadth may hold descriptive tread/riser notes (e.g. "300mm tread / 150mm riser").
-        if row.element_type == ElementType.STAIRCASE and field_name not in bounds_map:
-            continue
 
-        bounds = bounds_map.get(field_name)
-        normalized = _normalize_unicode_dashes(raw_val)
-
-        if _PAREN_DUAL_RE.match(normalized):
-            parsed_list = parse_dual_unit_cell(raw_val)
-            if not parsed_list or any(d.needs_review or not d.is_valid for d in parsed_list):
-                candidate_flags.add(StatusFlag.REVIEW_UNIT)
-                row_issues.append(
-                    ValidationIssue(
-                        row_id=row.row_id,
-                        code="DUAL_UNIT_CONFLICT",
-                        severity="ERROR",
-                        field_name=field_name,
-                        message=(
-                            f"Dual-unit conflict or unparseable cell in "
-                            f"{field_name}: {raw_val!r}."
-                        ),
-                    )
-                )
-            else:
-                for parsed in parsed_list:
-                    _check_parsed_bounds(row, field_name, parsed, bounds, row_issues, candidate_flags)
-            continue
-
-        parsed = parse_dimension_preserving_unit(raw_val, default_unit=default_unit)
-        if parsed.is_valid:
-            _check_parsed_bounds(row, field_name, parsed, bounds, row_issues, candidate_flags)
-            continue
-
-        if _is_non_positive_with_valid_unit(normalized, default_unit):
-            candidate_flags.add(StatusFlag.REVIEW_DIMENSION)
-            row_issues.append(
-                ValidationIssue(
-                    row_id=row.row_id,
-                    code="DIMENSION_NON_POSITIVE",
-                    severity="ERROR",
-                    field_name=field_name,
-                    message=(
-                        f"{row.element_type.value}.{field_name} must be > 0, got {raw_val!r}."
-                    ),
-                )
-            )
-        else:
-            candidate_flags.add(StatusFlag.REVIEW_UNIT)
-            row_issues.append(
-                ValidationIssue(
-                    row_id=row.row_id,
-                    code="UNIT_UNPARSEABLE",
-                    severity="ERROR",
-                    field_name=field_name,
-                    message=(
-                        f"Cannot resolve unit for {field_name}={raw_val!r} "
-                        f"(source_unit={row.source_unit!r})."
-                    ),
-                )
-            )
+def validate_row_engineering_rules(
+    row: InternalRowState,
+) -> tuple[StatusFlag, list[ValidationIssue]]:
+    """Validate concrete grade, units, and dimensions for a single row without mutating it."""
+    row_issues: list[ValidationIssue] = []
+    candidate_flags: set[StatusFlag] = set()
+    is_code_warnings: list[str] = []
+    _check_concrete_grade(row, row_issues, candidate_flags, is_code_warnings)
+    _check_dimensions_and_units(row, row_issues, candidate_flags)
+    return _select_primary_flag(candidate_flags), row_issues
 
 
 def _is_non_positive_with_valid_unit(normalized: str, default_unit: str | None) -> bool:

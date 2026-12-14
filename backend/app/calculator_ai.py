@@ -22,7 +22,6 @@ from app.boq_engine import (
     round_half_up,
 )
 from app.calc_verifier import BaselineVerificationReport
-from app.extractor_vlm import AllAiSlotsFailedError
 from app.rebar_parser import TextJsonGatewayProtocol, load_stage4_prompt
 
 
@@ -466,7 +465,6 @@ def generate_advisory_report(
             mix_config, boq_result, baseline_report, scenarios, deterministic_recs, diagnostics
         )
 
-    prompt = load_stage4_prompt("stage4_calc_advisory")
     payload = _build_gateway_payload(
         members=members,
         mix_config=mix_config,
@@ -482,13 +480,14 @@ def generate_advisory_report(
     }
 
     try:
+        prompt = load_stage4_prompt("stage4_calc_advisory")
         ai_resp = ai_gateway.call_text_json(
             prompt=prompt,
             payload=payload,
             schema_name="stage4_calc_advisory",
             metadata=metadata,
         )
-    except (AllAiSlotsFailedError, Exception) as exc:
+    except Exception as exc:
         diagnostics.append(
             f"{type(exc).__name__} during Stage 4D advisory call: {exc}; degraded to OFFLINE_DETERMINISTIC."
         )

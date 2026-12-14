@@ -315,3 +315,28 @@ def test_generate_advisory_report_ai_enhanced_preserves_verified_boq() -> None:
     assert mix_config == mix_snapshot
     assert boq_result == boq_snapshot
     assert baseline_report == report_snapshot
+
+
+def test_generate_advisory_report_degrades_on_prompt_load_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.calculator_ai as ca
+
+    members, mix_config, boq_result, baseline_report = _sample_project()
+    gateway = _MockTextJsonGateway(response={"recommendations": ["unused"]})
+
+    def _boom_prompt(_name: str = "stage4_calc_advisory") -> str:
+        raise FileNotFoundError("missing advisory prompt")
+
+    monkeypatch.setattr(ca, "load_stage4_prompt", _boom_prompt)
+    advisory = generate_advisory_report(
+        members=members,
+        mix_config=mix_config,
+        boq_result=boq_result,
+        baseline_report=baseline_report,
+        ai_gateway=gateway,
+    )
+    assert advisory.ai_status == "OFFLINE_DETERMINISTIC"
+    assert len(gateway.calls) == 0
+    assert any("FileNotFoundError" in d for d in advisory.diagnostics)
+

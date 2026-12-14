@@ -582,3 +582,67 @@ class TestStage5BundleAndArtifactFormats:
         overlays = render_audit_overlays(rows, {("sheet.png", 1): page}, tmp_path / "overlays")
         assert len(overlays) == 1
         assert overlays[0].is_file()
+
+
+def test_stage5_blocks_fatal_boq_warnings_and_allows_harmless_warnings(tmp_path: Path) -> None:
+    ctx = _run_verified_stage4_pipeline(tmp_path)
+
+    for fatal_code in ("INVALID_DIMENSION", "NON_POSITIVE_QTY", "INVALID_SPACING_OR_DIA"):
+        bad_boq = calculate_project_boq(ctx["members"], ctx["mix_config"])
+        bad_boq.warnings.append(fatal_code)
+        with pytest.raises(Stage5ExportBlockedError, match=fatal_code):
+            assert_stage5_unlocked(
+                ctx["rows"], ctx["signoff"], ctx["baseline_report"], boq_result=bad_boq
+            )
+        out_dir = tmp_path / f"blocked_{fatal_code}"
+        with pytest.raises(Stage5ExportBlockedError, match=fatal_code):
+            export_stage5_bundle(
+                job_id="job-fatal",
+                rows=ctx["rows"],
+                members=ctx["members"],
+                mix_config=ctx["mix_config"],
+                boq_result=bad_boq,
+                signoff=ctx["signoff"],
+                baseline_report=ctx["baseline_report"],
+                advisory_report=ctx["advisory"],
+                output_dir=out_dir,
+            )
+        assert not (out_dir / "boq_report.pdf").exists()
+
+    # Harmless warnings such as SNAPPED_DIA_* and ZERO_NET_RIB_DEPTH must remain allowed
+    ok_boq = calculate_project_boq(ctx["members"], ctx["mix_config"])
+    ok_boq.warnings.extend(["SNAPPED_DIA_15_TO_16", "ZERO_NET_RIB_DEPTH"])
+    assert_stage5_unlocked(
+        ctx["rows"], ctx["signoff"], ctx["baseline_report"], boq_result=ok_boq
+    )
+
+
+def test_cqoffline_coerces_string_dia_mm_with_suffix() -> None:
+    members = [
+        MemberInput(
+            id="B_STR",
+            member_type="beam",
+            qty=1,
+            width_m="230mm",
+            depth_m="450mm",
+            length_m="4.0m",
+            top_bar_count=2,
+            top_bar_dia_mm="16 mm",
+            bottom_bar_count=3,
+            bottom_bar_dia_mm="15.5MM",
+            stirrup_dia_mm="8mm",
+            stirrup_spacing_m="150mm",
+        )
+    ]
+    mix = MixConfig(concrete_grade="M25", steel_grade="Fe500")
+    boq = calculate_project_boq(members, mix)
+    signoff = ManualSignOffRecord(
+        job_id="j_str",
+        signed_by="qa@example.com",
+        snapshot_sha256="a" * 64,
+    )
+    bundle = build_cqoffline_bundle("j_str", {"title": "DiaSuffix"}, mix, members, boq, signoff)
+    assert bundle["members"][0]["top_bar_dia_mm"] == 16
+    assert bundle["members"][0]["bottom_bar_dia_mm"] == 16
+    assert bundle["members"][0]["stirrup_dia_mm"] == 8
+

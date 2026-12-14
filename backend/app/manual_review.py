@@ -12,7 +12,6 @@ import copy
 import csv
 import hashlib
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from app.calc_verifier import SignOffState
 from app.models import CSV_COLUMNS, ElementType, InternalRowState, SheetRole, StatusFlag
-from app.units import parse_dimension_preserving_unit
+from app.validator import FATAL_GEOMETRY_ISSUE_CODES, validate_row_engineering_rules
 
 PROTECTED_FIELDS: frozenset[str] = frozenset({"row_id", "source_file", "page_number"})
 
@@ -50,7 +49,9 @@ _CLEARABLE_ON_FIX_FLAGS: frozenset[StatusFlag] = frozenset(
     }
 )
 
-_CONCRETE_GRADE_RE = re.compile(r"\bM\s*[- ]?\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
+
+def _review_status_upper(row: InternalRowState) -> str:
+    return row.manual_review_status.strip().upper()
 
 
 class SignOffGateError(ValueError):
@@ -139,14 +140,9 @@ def _field_str(row: InternalRowState, field_name: str) -> str:
     return str(val)
 
 
-def _has_m15_or_sub_m20_grade(concrete_grade: str) -> bool:
-    grade_raw = concrete_grade.strip()
-    if not grade_raw:
-        return False
-    match = _CONCRETE_GRADE_RE.search(grade_raw)
-    if not match:
-        return False
-    return float(match.group(1)) < 20.0
+def _clear_stale_acknowledgements(row: InternalRowState) -> None:
+    row.raw_metadata.pop("acknowledged_flag", None)
+    row.raw_metadata.pop("acknowledged_review_flag", None)
 
 
 def _revalidate_edited_row(
@@ -155,34 +151,14 @@ def _revalidate_edited_row(
     explicit_status_flag: bool,
     explicit_review_status: bool,
 ) -> None:
-    """Validate dimension strings and concrete grade after a manual field edit."""
-    default_unit = row.source_unit.strip() or None
-    dim_invalid = False
-    for dim_field in _DIM_FIELDS:
-        val = getattr(row, dim_field, "").strip()
-        if not val:
-            continue
-        if (
-            row.element_type == ElementType.STAIRCASE
-            and dim_field == "breadth"
-            and ("tread" in val.lower() or "riser" in val.lower())
-        ):
-            continue
-        parsed = parse_dimension_preserving_unit(val, default_unit=default_unit)
-        if not parsed.is_valid or parsed.needs_review:
-            dim_invalid = True
-            break
+    """Validate dimension strings, required geometry, and concrete grade after a manual edit."""
+    old_flag = row.status_flag
+    computed_flag, _ = validate_row_engineering_rules(row)
 
-    grade_invalid = _has_m15_or_sub_m20_grade(row.concrete_grade)
-
-    if grade_invalid:
-        row.status_flag = StatusFlag.REVIEW_GRADE
+    if computed_flag != StatusFlag.OK:
+        row.status_flag = computed_flag
         row.manual_review_status = "NEEDS_HUMAN_REVIEW"
-        return
-
-    if dim_invalid:
-        row.status_flag = StatusFlag.REVIEW_UNIT
-        row.manual_review_status = "NEEDS_HUMAN_REVIEW"
+        _clear_stale_acknowledgements(row)
         return
 
     if (
@@ -191,8 +167,14 @@ def _revalidate_edited_row(
         and (edited_fields & (set(_DIM_FIELDS) | {"source_unit", "concrete_grade"}))
     ):
         row.status_flag = StatusFlag.OK
-        if not explicit_review_status and row.manual_review_status == "NEEDS_HUMAN_REVIEW":
+        if (
+            not explicit_review_status
+            and _review_status_upper(row) == "NEEDS_HUMAN_REVIEW"
+        ):
             row.manual_review_status = "READY_FOR_REVIEW"
+
+    if row.status_flag != old_flag:
+        _clear_stale_acknowledgements(row)
 
 
 def _normalize_warnings(warnings: list[str] | None) -> list[str]:
@@ -202,15 +184,17 @@ def _normalize_warnings(warnings: list[str] | None) -> list[str]:
     return sorted(dict.fromkeys(cleaned))
 
 
-def _is_row_flag_acknowledged(row: InternalRowState, ack_set: set[str]) -> bool:
-    flag = row.status_flag
-    if flag == StatusFlag.OK:
+def _is_row_flag_acknowledged(
+    row: InternalRowState,
+    ack_set: set[str],
+    flag: StatusFlag | None = None,
+) -> bool:
+    target_flag = flag if flag is not None else row.status_flag
+    if target_flag == StatusFlag.OK:
         return True
-    if row.raw_metadata.get("acknowledged_flag") == flag.value:
+    if row.raw_metadata.get("acknowledged_flag") == target_flag.value:
         return True
-    if row.raw_metadata.get("acknowledged_review_flag") is True:
-        return True
-    if flag.value in ack_set or f"{row.row_id}:{flag.value}" in ack_set:
+    if target_flag.value in ack_set or f"{row.row_id}:{target_flag.value}" in ack_set:
         return True
     return False
 
@@ -220,7 +204,7 @@ def compute_snapshot_sha256(
     acknowledged_warnings: list[str] | None = None,
 ) -> str:
     """Compute canonical Spec §6.2 SHA-256 over active rows sorted by row_id and sorted warnings."""
-    active_rows = [r for r in rows if r.manual_review_status != "EXCLUDED"]
+    active_rows = [r for r in rows if _review_status_upper(r) != "EXCLUDED"]
     sorted_verified_rows = [
         row.to_csv_dict() for row in sorted(active_rows, key=lambda r: r.row_id)
     ]
@@ -256,7 +240,6 @@ def edit_row_fields(
     target = out_rows[idx]
 
     entries: list[ManualEditAuditEntry] = []
-    changed_fields: set[str] = set()
 
     for field_name, raw_val in updates.items():
         old_str = _field_str(target, field_name)
@@ -264,7 +247,6 @@ def edit_row_fields(
         setattr(target, field_name, coerced)
         new_str = _field_str(target, field_name)
         if old_str != new_str:
-            changed_fields.add(field_name)
             entries.append(
                 _new_audit_entry(
                     job_id=job_id,
@@ -466,7 +448,7 @@ def split_bay_row(
         if not isinstance(spec, dict):
             raise ValueError("Each split specification must be a dictionary.")
 
-        requested_id = spec.get("row_id", "").strip()
+        requested_id = str(spec.get("row_id") or "").strip()
         if requested_id:
             if requested_id in existing_ids:
                 raise ValueError(f"Duplicate child row_id {requested_id!r} in split_bay_row.")
@@ -580,7 +562,7 @@ def approve_row(
     out_rows = _clone_rows(rows)
     target = out_rows[_find_row_index(out_rows, row_id)]
 
-    if target.manual_review_status == "EXCLUDED":
+    if _review_status_upper(target) == "EXCLUDED":
         raise SignOffGateError(f"Excluded row {row_id!r} cannot be approved.")
 
     if target.status_flag != StatusFlag.OK:
@@ -590,7 +572,6 @@ def approve_row(
                 "resolution or acknowledge_review_flag=True before approval."
             )
         target.raw_metadata["acknowledged_flag"] = target.status_flag.value
-        target.raw_metadata["acknowledged_review_flag"] = True
         target.raw_metadata["acknowledged_by"] = actor
 
     old_status = target.manual_review_status
@@ -619,12 +600,12 @@ def bulk_approve_rows(
     skipped_row_ids: list[str] = []
 
     for row in out_rows:
-        if row.manual_review_status == "EXCLUDED":
+        if _review_status_upper(row) == "EXCLUDED":
             continue
         if row.status_flag != StatusFlag.OK:
             skipped_row_ids.append(row.row_id)
             continue
-        if row.manual_review_status != "VERIFIED":
+        if _review_status_upper(row) != "VERIFIED":
             old_status = row.manual_review_status
             row.manual_review_status = "VERIFIED"
             entries.append(
@@ -653,11 +634,25 @@ def sign_off_review(
     if not signer:
         raise SignOffGateError("signed_by must be a non-empty user identifier.")
 
-    active_rows = [r for r in rows if r.manual_review_status != "EXCLUDED"]
+    active_rows = [r for r in rows if _review_status_upper(r) != "EXCLUDED"]
     if not active_rows:
         raise SignOffGateError("Cannot sign off review with zero active rows.")
 
-    unverified_ids = [r.row_id for r in active_rows if r.manual_review_status != "VERIFIED"]
+    fatal_geometry_errors: list[str] = []
+    computed_flags: dict[str, StatusFlag] = {}
+    for row in active_rows:
+        computed_flag, issues = validate_row_engineering_rules(row)
+        computed_flags[row.row_id] = computed_flag
+        fatal_codes = [iss.code for iss in issues if iss.code in FATAL_GEOMETRY_ISSUE_CODES]
+        if fatal_codes:
+            fatal_geometry_errors.append(f"{row.row_id} ({', '.join(fatal_codes)})")
+
+    if fatal_geometry_errors:
+        raise SignOffGateError(
+            f"Invalid or missing required geometry/unit values prevent sign-off: {fatal_geometry_errors}"
+        )
+
+    unverified_ids = [r.row_id for r in active_rows if _review_status_upper(r) != "VERIFIED"]
     if unverified_ids:
         raise SignOffGateError(
             f"All active rows must be VERIFIED before sign-off; unverified: {unverified_ids}"
@@ -666,11 +661,18 @@ def sign_off_review(
     normalized_ack = _normalize_warnings(acknowledged_warnings)
     ack_set = set(normalized_ack)
 
-    unack_flagged = [
-        f"{r.row_id} ({r.status_flag.value})"
-        for r in active_rows
-        if r.status_flag in _BLOCKING_REVIEW_FLAGS and not _is_row_flag_acknowledged(r, ack_set)
-    ]
+    unack_flagged: list[str] = []
+    for r in active_rows:
+        computed_flag = computed_flags[r.row_id]
+        flags_to_check: list[StatusFlag] = []
+        if r.status_flag in _BLOCKING_REVIEW_FLAGS:
+            flags_to_check.append(r.status_flag)
+        if computed_flag in _BLOCKING_REVIEW_FLAGS and computed_flag not in flags_to_check:
+            flags_to_check.append(computed_flag)
+        for flag in flags_to_check:
+            if not _is_row_flag_acknowledged(r, ack_set, flag=flag):
+                unack_flagged.append(f"{r.row_id} ({flag.value})")
+
     if unack_flagged:
         raise SignOffGateError(
             f"Unacknowledged blocking review flags prevent sign-off: {unack_flagged}"
@@ -709,10 +711,10 @@ def verify_signoff_gate(
     if not signoff.signed_by.strip():
         return False, "MISSING_SIGNED_BY"
 
-    active_rows = [r for r in rows if r.manual_review_status != "EXCLUDED"]
+    active_rows = [r for r in rows if _review_status_upper(r) != "EXCLUDED"]
     if not active_rows:
         return False, "NO_ACTIVE_ROWS"
-    if any(r.manual_review_status != "VERIFIED" for r in active_rows):
+    if any(_review_status_upper(r) != "VERIFIED" for r in active_rows):
         return False, "UNVERIFIED_ACTIVE_ROWS"
 
     current_sha = compute_snapshot_sha256(rows, signoff.acknowledged_warnings)
@@ -794,8 +796,16 @@ def import_review_csv(
             )
 
         imported: list[InternalRowState] = []
+        seen_row_ids: set[str] = set()
+        reval_fields = set(_DIM_FIELDS) | {"source_unit", "concrete_grade", "element_type"}
         for raw in reader:
             row_id = str(raw["row_id"])
+            if row_id in seen_row_ids:
+                raise SignOffGateError(
+                    f"Duplicate row_id {row_id!r} in review CSV {path}."
+                )
+            seen_row_ids.add(row_id)
+
             prev = preserve_map.get(row_id)
             restored_bbox = (
                 prev.bbox_px.model_copy(deep=True)
@@ -806,33 +816,49 @@ def import_review_csv(
             restored_conf = prev.confidence if prev is not None else 1.0
             restored_verifier = prev.verifier_status if prev is not None else "PENDING"
 
-            imported.append(
-                InternalRowState(
-                    row_id=row_id,
-                    source_file=str(raw["source_file"]),
-                    page_number=int(raw["page_number"]),
-                    sheet_role=SheetRole(str(raw["sheet_role"]).strip()),
-                    element_type=ElementType(str(raw["element_type"]).strip()),
-                    mark=str(raw["mark"]),
-                    zone_or_level=str(raw["zone_or_level"]),
-                    width=str(raw["width"]),
-                    depth_or_thick=str(raw["depth_or_thick"]),
-                    span_or_length=str(raw["span_or_length"]),
-                    breadth=str(raw["breadth"]),
-                    plan_count=str(raw["plan_count"]),
-                    concrete_grade=str(raw["concrete_grade"]),
-                    steel_grade=str(raw["steel_grade"]),
-                    main_rebar_spec=str(raw["main_rebar_spec"]),
-                    dist_or_sec_rebar_spec=str(raw["dist_or_sec_rebar_spec"]),
-                    stirrup_or_tie_spec=str(raw["stirrup_or_tie_spec"]),
-                    source_unit=str(raw["source_unit"]),
-                    status_flag=StatusFlag(str(raw["status_flag"]).strip()),
-                    manual_review_status=str(raw["manual_review_status"]),
-                    verifier_status=restored_verifier,
-                    bbox_px=restored_bbox,
-                    confidence=restored_conf,
-                    raw_metadata=restored_meta,
-                )
+            row = InternalRowState(
+                row_id=row_id,
+                source_file=str(raw["source_file"]),
+                page_number=int(raw["page_number"]),
+                sheet_role=SheetRole(str(raw["sheet_role"]).strip()),
+                element_type=ElementType(str(raw["element_type"]).strip()),
+                mark=str(raw["mark"]),
+                zone_or_level=str(raw["zone_or_level"]),
+                width=str(raw["width"]),
+                depth_or_thick=str(raw["depth_or_thick"]),
+                span_or_length=str(raw["span_or_length"]),
+                breadth=str(raw["breadth"]),
+                plan_count=str(raw["plan_count"]),
+                concrete_grade=str(raw["concrete_grade"]),
+                steel_grade=str(raw["steel_grade"]),
+                main_rebar_spec=str(raw["main_rebar_spec"]),
+                dist_or_sec_rebar_spec=str(raw["dist_or_sec_rebar_spec"]),
+                stirrup_or_tie_spec=str(raw["stirrup_or_tie_spec"]),
+                source_unit=str(raw["source_unit"]),
+                status_flag=StatusFlag(str(raw["status_flag"]).strip()),
+                manual_review_status=str(raw["manual_review_status"]),
+                verifier_status=restored_verifier,
+                bbox_px=restored_bbox,
+                confidence=restored_conf,
+                raw_metadata=restored_meta,
             )
+
+            if prev is not None:
+                prev_csv = prev.to_csv_dict()
+                curr_csv = row.to_csv_dict()
+                if any(prev_csv[f] != curr_csv[f] for f in reval_fields):
+                    _clear_stale_acknowledgements(row)
+
+            if _review_status_upper(row) != "EXCLUDED":
+                computed_flag, issues = validate_row_engineering_rules(row)
+                has_fatal = any(iss.code in FATAL_GEOMETRY_ISSUE_CODES for iss in issues)
+                if computed_flag != StatusFlag.OK and (
+                    row.status_flag != computed_flag or has_fatal
+                ):
+                    row.status_flag = computed_flag
+                    row.manual_review_status = "NEEDS_HUMAN_REVIEW"
+                    _clear_stale_acknowledgements(row)
+
+            imported.append(row)
 
     return imported
