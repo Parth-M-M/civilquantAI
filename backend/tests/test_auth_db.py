@@ -464,3 +464,61 @@ def test_dpdp_delete_user_account_wipes_db_disk_and_gcs(db_env) -> None:
 
     with pytest.raises(TokenRevokedError):
         decode_and_verify_token(session, access_token, TEST_JWT_SECRET)
+
+
+def test_google_oauth_fails_closed_without_client_id(db_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, session, _ = db_env
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+
+    with pytest.raises(AuthError, match="client_id"):
+        login_or_link_google_oauth(session, "raw-google-id-token", TEST_JWT_SECRET)
+
+    with pytest.raises(AuthError, match="client_id"):
+        login_or_link_google_oauth(session, "raw-google-id-token", TEST_JWT_SECRET, client_id="   ")
+
+
+def test_password_reset_cutoff_survives_revoked_token_ttl_purge(db_env) -> None:
+    _, session, _ = db_env
+    user, _ = signup_user(session, "purge@civilquant.io", "OldPass#1234", secret=TEST_JWT_SECRET)
+    _, old_access_token, _, _ = login_user(session, "purge@civilquant.io", "OldPass#1234", TEST_JWT_SECRET)
+    reset_token = create_password_reset_token(session, "purge@civilquant.io", TEST_JWT_SECRET)
+
+    reset_password_with_token(session, reset_token, "NewPass#5678", TEST_JWT_SECRET)
+
+    # Simulate a TTL purge running 2 hours later (after the 30-min reset token expired)
+    purge_time = datetime.now(timezone.utc) + timedelta(hours=2)
+    session.query(RevokedToken).filter(RevokedToken.expires_at < purge_time).delete(synchronize_session=False)
+    session.commit()
+
+    # The cutoff sentinel has a 24h TTL and encodes cutoff_us in jti, so pre-reset token stays revoked
+    with pytest.raises(TokenRevokedError):
+        decode_and_verify_token(session, old_access_token, TEST_JWT_SECRET)
+
+    # And the cutoff sentinel row itself is still present with user_id scoped jti
+    remaining = session.query(RevokedToken).filter(RevokedToken.user_id == user.id).all()
+    assert len(remaining) == 1
+    assert remaining[0].jti.startswith(f"__pw_reset_cutoff__:{user.id}:")
+
+
+def test_empty_secret_exact_expiry_boundary_and_deleted_user_logout(db_env) -> None:
+    _, session, _ = db_env
+    user, _ = signup_user(session, "minors@civilquant.io", "MinorPass#123", secret=TEST_JWT_SECRET)
+    t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+    token, _, exp = issue_access_token(user.id, user.email, TEST_JWT_SECRET, expires_minutes=10, now=t0)
+
+    # Empty / whitespace secret rejected on decode and logout
+    for bad_secret in ("", "   "):
+        with pytest.raises(AuthError):
+            decode_and_verify_token(session, token, bad_secret, now=t0)
+        with pytest.raises(AuthError):
+            logout_user(session, token, bad_secret)
+
+    # Explicit now == exp must treat token as expired (<= boundary)
+    with pytest.raises(AuthError, match="expired"):
+        decode_and_verify_token(session, token, TEST_JWT_SECRET, now=exp)
+
+    # Deleting user first and then calling logout_user raises AuthError/TokenRevokedError cleanly (no IntegrityError)
+    delete_user_account(session, user.id)
+    with pytest.raises(TokenRevokedError):
+        logout_user(session, token, TEST_JWT_SECRET)
+

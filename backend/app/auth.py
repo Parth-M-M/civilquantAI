@@ -38,7 +38,9 @@ LOCKOUT_DURATION: timedelta = timedelta(minutes=15)
 _PASSWORD_RESET_CUTOFF_PREFIX: str = "__pw_reset_cutoff__:"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PASSWORD_HASHER = PasswordHasher(type=Argon2Type.ID)
+_DUMMY_PASSWORD_HASH: str = _PASSWORD_HASHER.hash("civilquant-timing-dummy-password-not-used")
 _EPHEMERAL_DEV_JWT_SECRET: str = secrets.token_urlsafe(32)
+_DEFAULT_RESET_CUTOFF_TTL_HOURS: int = 24
 
 
 class AuthError(ValueError):
@@ -105,6 +107,12 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+def _require_secret(secret: str) -> str:
+    if not isinstance(secret, str) or not secret.strip():
+        raise AuthError("JWT signing secret must not be empty.")
+    return secret
+
+
 def _issue_jwt_token(
     user_id: str,
     email: str,
@@ -114,8 +122,7 @@ def _issue_jwt_token(
     expires_minutes: int,
     now: datetime | None = None,
 ) -> tuple[str, str, datetime]:
-    if not secret:
-        raise AuthError("JWT signing secret must not be empty.")
+    _require_secret(secret)
     issued_at = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     expires_at = issued_at + timedelta(minutes=expires_minutes)
     jti = uuid4().hex
@@ -164,14 +171,30 @@ def revoke_token(db: Session, jti: str, user_id: str, expires_at: datetime) -> N
     db.commit()
 
 
-def _upsert_password_reset_cutoff(db: Session, user_id: str, cutoff_at: datetime) -> None:
-    sentinel_jti = f"{_PASSWORD_RESET_CUTOFF_PREFIX}{user_id}"
+def _upsert_password_reset_cutoff(
+    db: Session,
+    user_id: str,
+    cutoff_at: datetime,
+    max_ttl_hours: int = _DEFAULT_RESET_CUTOFF_TTL_HOURS,
+) -> None:
     normalized_cutoff = _ensure_utc(cutoff_at)
-    existing = db.get(RevokedToken, sentinel_jti)
-    if existing is None:
-        db.add(RevokedToken(jti=sentinel_jti, user_id=user_id, expires_at=normalized_cutoff))
-    else:
-        existing.expires_at = normalized_cutoff
+    cutoff_us = int(normalized_cutoff.timestamp() * 1_000_000)
+    prefix = f"{_PASSWORD_RESET_CUTOFF_PREFIX}{user_id}:"
+    legacy_jti = f"{_PASSWORD_RESET_CUTOFF_PREFIX}{user_id}"
+
+    db.execute(
+        delete(RevokedToken).where(
+            RevokedToken.user_id == user_id,
+            (RevokedToken.jti.like(f"{prefix}%")) | (RevokedToken.jti == legacy_jti),
+        )
+    )
+    db.add(
+        RevokedToken(
+            jti=f"{prefix}{cutoff_us}",
+            user_id=user_id,
+            expires_at=normalized_cutoff + timedelta(hours=max_ttl_hours),
+        )
+    )
 
 
 def decode_and_verify_token(
@@ -183,6 +206,7 @@ def decode_and_verify_token(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Decode and validate JWT signature, expiry, purpose, jti blocklist, and user existence."""
+    _require_secret(secret)
     if not isinstance(token, str) or not token.strip():
         raise AuthError("Authentication token is missing.")
     try:
@@ -203,7 +227,7 @@ def decode_and_verify_token(
 
     if now is not None:
         now_ts = int(_ensure_utc(now).timestamp())
-        if int(claims["exp"]) < now_ts:
+        if int(claims["exp"]) <= now_ts:
             raise AuthError("Token has expired.")
 
     if expected_purpose is not None and claims.get("purpose") != expected_purpose:
@@ -215,11 +239,19 @@ def decode_and_verify_token(
     if db.get(RevokedToken, jti) is not None:
         raise TokenRevokedError("Token has been revoked.")
 
-    cutoff_row = db.get(RevokedToken, f"{_PASSWORD_RESET_CUTOFF_PREFIX}{user_id}")
-    if cutoff_row is not None:
-        cutoff_us = int(_ensure_utc(cutoff_row.expires_at).timestamp() * 1_000_000)
+    cutoff_prefix = f"{_PASSWORD_RESET_CUTOFF_PREFIX}{user_id}:"
+    cutoff_rows = list(
+        db.scalars(
+            select(RevokedToken).where(
+                RevokedToken.user_id == user_id,
+                RevokedToken.jti.like(f"{cutoff_prefix}%"),
+            )
+        ).all()
+    )
+    if cutoff_rows:
         token_iat_us = int(claims.get("iat_us", int(claims["iat"]) * 1_000_000))
-        if token_iat_us < cutoff_us:
+        latest_cutoff_us = max(int(row.jti.rsplit(":", 1)[1]) for row in cutoff_rows)
+        if token_iat_us < latest_cutoff_us:
             raise TokenRevokedError("Token invalidated by password reset.")
 
     if db.get(User, user_id) is None:
@@ -322,7 +354,11 @@ def login_user(
         attempt.locked_until = None
 
     user = db.scalar(select(User).where(User.email == normalized_email))
-    valid = user is not None and user.password_hash is not None and verify_password(password, user.password_hash)
+    if user is None or user.password_hash is None:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        valid = False
+    else:
+        valid = verify_password(password, user.password_hash)
 
     if not valid:
         if attempt is None:
@@ -354,6 +390,7 @@ def login_user(
 
 def logout_user(db: Session, token: str, secret: str) -> None:
     """Revoke the supplied JWT's jti so subsequent requests fail with TokenRevokedError."""
+    _require_secret(secret)
     if not isinstance(token, str) or not token.strip():
         raise AuthError("Missing token.")
     try:
@@ -366,8 +403,12 @@ def logout_user(db: Session, token: str, secret: str) -> None:
     except jwt.InvalidTokenError as exc:
         raise AuthError("Invalid authentication token.") from exc
 
+    user_id = str(claims["sub"])
+    if db.get(User, user_id) is None:
+        raise TokenRevokedError("User account no longer exists.")
+
     exp_dt = datetime.fromtimestamp(int(claims["exp"]), tz=timezone.utc)
-    revoke_token(db, str(claims["jti"]), str(claims["sub"]), exp_dt)
+    revoke_token(db, str(claims["jti"]), user_id, exp_dt)
 
 
 def create_password_reset_token(db: Session, email: str, secret: str, expires_minutes: int = 30) -> str:
@@ -417,6 +458,7 @@ def reset_password_with_token(
 def _resolve_google_claims(
     id_token_or_claims: str | dict[str, Any],
     verifier: Callable[[str], dict[str, Any]] | None,
+    client_id: str | None = None,
 ) -> dict[str, Any]:
     if isinstance(id_token_or_claims, dict):
         return id_token_or_claims
@@ -426,15 +468,19 @@ def _resolve_google_claims(
             raise AuthError("Google ID token must not be empty.")
         if verifier is not None:
             return verifier(token_str)
+        resolved_client_id = (
+            client_id if client_id is not None else os.environ.get("GOOGLE_CLIENT_ID", "")
+        ).strip()
+        if not resolved_client_id:
+            raise AuthError("Google OAuth client_id is not configured.")
         try:
             from google.auth.transport import requests as google_requests
             from google.oauth2 import id_token as google_id_token
 
-            client_id = os.environ.get("GOOGLE_CLIENT_ID") or None
             claims = google_id_token.verify_oauth2_token(
                 token_str,
                 google_requests.Request(),
-                audience=client_id,
+                audience=resolved_client_id,
             )
             return dict(claims)
         except Exception as exc:
@@ -447,9 +493,10 @@ def login_or_link_google_oauth(
     id_token_or_claims: str | dict[str, Any],
     secret: str,
     verifier: Callable[[str], dict[str, Any]] | None = None,
+    client_id: str | None = None,
 ) -> tuple[User, str, str, str]:
     """Authenticate or link a verified Google account and return (user, jwt, csrf, jti)."""
-    claims = _resolve_google_claims(id_token_or_claims, verifier)
+    claims = _resolve_google_claims(id_token_or_claims, verifier, client_id=client_id)
     google_sub = str(claims.get("sub") or "").strip()
     if not google_sub:
         raise AuthError("Google OAuth claims missing subject ('sub').")
