@@ -1,0 +1,25 @@
+# Core & Phase 1-4 deterministic + ingestion/extraction/export stack
+pydantic>=2.10,<3.0
+numpy>=2.0
+opencv-python>=4.10
+pillow>=11.0
+ezdxf>=1.3
+pymupdf>=1.25
+pypdfium2>=4.30
+reportlab>=4.2
+pytest>=8.0
+pytest-asyncio>=0.24
+
+# Phase 5: Relational DB, Auth, BYOK Vault, GCS Sync, Failsafe Gateway & FastAPI Web UI
+SQLAlchemy>=2.0,<3.0
+argon2-cffi>=23.1
+PyJWT>=2.9
+cryptography>=43.0
+fastapi>=0.115
+uvicorn>=0.32
+httpx>=0.27
+PyYAML>=6.0
+python-multipart>=0.0.12
+google-cloud-storage>=2.18
+google-auth>=2.35
+python-dotenv>=1.0

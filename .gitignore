@@ -8,3 +8,7 @@ data/
 android/.gradle/
 android/**/build/
 android/local.properties
+.env
+.env.*
+!.env.example
+
