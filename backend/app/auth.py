@@ -66,6 +66,9 @@ def resolve_jwt_secret(secret: str | None = None) -> str:
     env_secret = os.environ.get("CIVILQUANT_JWT_SECRET", "").strip()
     if env_secret:
         return env_secret
+    env_name = os.environ.get("CIVILQUANT_ENV", "").strip().lower()
+    if env_name in {"prod", "production"}:
+        raise AuthError("CIVILQUANT_JWT_SECRET must be configured in production.")
     return _EPHEMERAL_DEV_JWT_SECRET
 
 
@@ -500,7 +503,7 @@ def login_or_link_google_oauth(
     google_sub = str(claims.get("sub") or "").strip()
     if not google_sub:
         raise AuthError("Google OAuth claims missing subject ('sub').")
-    if not bool(claims.get("email_verified")):
+    if claims.get("email_verified") is not True:
         raise AuthError("Google account email must be verified.")
 
     normalized_email = _normalize_email(str(claims.get("email") or ""))

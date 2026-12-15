@@ -787,6 +787,7 @@ def add_stage3_row(
     edited_by: str | None = None,
 ) -> dict[str, Any]:
     """Add a missing Stage 3 row and record its audit entry."""
+    _require_user_job(db, user_id, job_id)
     row_obj = (
         new_row if isinstance(new_row, InternalRowState) else InternalRowState.model_validate(new_row)
     )

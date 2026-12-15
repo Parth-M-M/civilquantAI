@@ -936,3 +936,162 @@ def test_gcs_empty_dict_rejected_and_missing_sha_invalidates_only_valid_signoffs
     db.refresh(current_valid_2)
     assert current_valid_2.is_valid is False
     assert current_valid_2.invalidated_reason == "ANDROID_OFFLINE_EDIT"
+
+
+def test_save_gcs_config_blank_sa_json_preserves_existing_and_rejects_initial(db_env) -> None:
+    db, _ = db_env
+    kek = resolve_master_kek("gcs-blank-sa-kek")
+    user, _ = signup_user(db, "gcs_blank_sa@example.com", "StrongPass123!")
+
+    # Initial creation with blank / None / empty JSON must fail
+    for bad_sa in (None, "", "   ", {}, "{}"):
+        with pytest.raises(GcsConfigError):
+            save_gcs_config(
+                db,
+                user.id,
+                "civilquant-blank-bucket",
+                prefix="p1",
+                auth_mode="service_account",
+                service_account_json=bad_sa,
+                kek=kek,
+            )
+
+    # Save valid service account config first
+    sa_payload = json.dumps(
+        {
+            "type": "service_account",
+            "client_email": "preserve-sa@demo.iam.gserviceaccount.com",
+            "private_key": "synthetic-private-key-preserve",
+        }
+    )
+    created = save_gcs_config(
+        db,
+        user.id,
+        "civilquant-blank-bucket",
+        prefix="p1",
+        auth_mode="service_account",
+        service_account_json=sa_payload,
+        kek=kek,
+    )
+    orig_row = db.get(GcsConfig, user.id)
+    assert orig_row is not None
+    orig_enc_sa = orig_row.enc_sa_json
+    assert orig_enc_sa is not None
+    assert created["masked_credential"].startswith("pres")
+
+    # Updating bucket/prefix with blank string or None preserves existing encrypted SA JSON
+    for blank_update in ("", "   ", None):
+        updated = save_gcs_config(
+            db,
+            user.id,
+            "civilquant-renamed-bucket",
+            prefix="p2",
+            auth_mode="service_account",
+            service_account_json=blank_update,
+            kek=kek,
+        )
+        assert updated["bucket_name"] == "civilquant-renamed-bucket"
+        assert updated["prefix"] == "p2"
+        assert updated["has_credentials"] is True
+        assert updated["masked_credential"] == created["masked_credential"]
+        db.refresh(orig_row)
+        assert orig_row.enc_sa_json == orig_enc_sa
+
+    # Empty JSON object {} or "{}" must still be rejected even when updating
+    for empty_obj in ({}, "{}"):
+        with pytest.raises(GcsConfigError):
+            save_gcs_config(
+                db,
+                user.id,
+                "civilquant-renamed-bucket",
+                prefix="p2",
+                auth_mode="service_account",
+                service_account_json=empty_obj,
+                kek=kek,
+            )
+
+
+def test_gcs_sdk_runtime_errors_wrapped_in_gcs_config_error(db_env) -> None:
+    db, tmp_path = db_env
+    kek = resolve_master_kek("gcs-sdk-error-kek")
+    user, _ = signup_user(db, "gcs_sdk_err@example.com", "StrongPass123!")
+    save_gcs_config(
+        db,
+        user.id,
+        "civilquant-err-bucket",
+        prefix="err-prefix",
+        auth_mode="service_account",
+        service_account_json={"type": "service_account", "client_email": "err@demo.iam.gserviceaccount.com"},
+        kek=kek,
+    )
+    job = Job(
+        id="job_sdk_err_1",
+        user_id=user.id,
+        status="COMPLETED",
+        active_stage="EXPORT",
+        verifier_status="PASSED",
+        baseline_status="PASSED",
+        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+    )
+    db.add(job)
+    db.commit()
+
+    boq_pdf = tmp_path / "boq_report.pdf"
+    boq_pdf.write_bytes(b"%PDF-1.4")
+
+    class _FailingUploadClient(FakeGcsClient):
+        def upload_bytes(self, bucket_name, object_name, data, content_type="application/octet-stream"):
+            raise RuntimeError("503 Service Unavailable")
+
+    with pytest.raises(GcsConfigError, match="503 Service Unavailable"):
+        sync_job_to_gcs(
+            db,
+            user.id,
+            job.id,
+            {"boq_pdf": boq_pdf},
+            kek,
+            client_factory=lambda _c: _FailingUploadClient(),
+        )
+
+    class _FailingListClient(FakeGcsClient):
+        def list_prefix(self, bucket_name, prefix):
+            raise ConnectionError("GCS network unreachable")
+
+    with pytest.raises(GcsConfigError, match="GCS network unreachable"):
+        import_cqoffline_from_gcs(
+            db,
+            user.id,
+            job.id,
+            kek,
+            client_factory=lambda _c: _FailingListClient(),
+        )
+
+    class _FailingDownloadAfterListClient(FakeGcsClient):
+        def list_prefix(self, bucket_name, prefix):
+            return [f"{prefix}custom.cqoffline.json"]
+
+        def download_bytes(self, bucket_name, object_name):
+            raise TimeoutError("Read timed out")
+
+    with pytest.raises(GcsConfigError, match="Read timed out"):
+        import_cqoffline_from_gcs(
+            db,
+            user.id,
+            job.id,
+            kek,
+            client_factory=lambda _c: _FailingDownloadAfterListClient(),
+        )
+
+    class _FailingDeleteClient(FakeGcsClient):
+        def delete_prefix(self, bucket_name, prefix):
+            raise PermissionError("IAM storage.objects.delete denied")
+
+    with pytest.raises(GcsConfigError, match="IAM storage.objects.delete denied"):
+        delete_job_from_gcs(
+            db,
+            user.id,
+            job.id,
+            kek,
+            client_factory=lambda _c: _FailingDeleteClient(),
+        )
+

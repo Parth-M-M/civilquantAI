@@ -669,3 +669,20 @@ def test_signoff_without_data_root_still_enforces_m15_warning(tmp_path: Path) ->
     )
     assert signoff.is_valid is True
 
+
+def test_add_stage3_row_checks_ownership_before_payload_validation(tmp_path: Path) -> None:
+    db = _make_db_session()
+    data_root = tmp_path / "data"
+    owner, _ = signup_user(db, "owner-row@example.com", "StrongPass#123")
+    intruder, _ = signup_user(db, "intruder-row@example.com", "StrongPass#123")
+    job = create_job_packet(db, owner.id, [("beam.dxf", _sample_dxf_bytes())], data_root)
+
+    invalid_row_payload = {"element_type": "NOT_A_VALID_ELEMENT_TYPE"}
+
+    with pytest.raises(JobTenantError):
+        add_stage3_row(db, intruder.id, job.id, invalid_row_payload, edited_by=intruder.email)
+
+    with pytest.raises(JobNotFoundError):
+        add_stage3_row(db, owner.id, "nonexistent-job-id", invalid_row_payload, edited_by=owner.email)
+
+

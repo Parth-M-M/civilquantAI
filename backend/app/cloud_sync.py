@@ -262,13 +262,16 @@ def save_gcs_config(
     masked_preview = "••••"
 
     if mode == "service_account":
-        if service_account_json is not None:
+        is_blank_sa = service_account_json is None or (
+            isinstance(service_account_json, str) and not service_account_json.strip()
+        )
+        if not is_blank_sa:
             if isinstance(service_account_json, dict):
                 if not service_account_json:
                     raise GcsConfigError("service_account_json must be a non-empty JSON object.")
                 sa_obj = service_account_json
                 sa_text = json.dumps(sa_obj)
-            elif isinstance(service_account_json, str) and service_account_json.strip():
+            elif isinstance(service_account_json, str):
                 sa_text = service_account_json.strip()
                 try:
                     sa_obj = json.loads(sa_text)
@@ -277,7 +280,7 @@ def save_gcs_config(
                 if not isinstance(sa_obj, dict) or not sa_obj:
                     raise GcsConfigError("service_account_json must be a non-empty JSON object.")
             else:
-                raise GcsConfigError("service_account_json must not be empty.")
+                raise GcsConfigError("service_account_json must be a non-empty JSON object.")
             enc_sa_json = _pack_encrypted_blob(sa_text, effective_kek)
             client_email = str(sa_obj.get("client_email") or "").strip()
             masked_preview = mask_secret(client_email) if client_email else mask_secret(sa_text)
@@ -356,10 +359,15 @@ def _resolve_gcs_client(
         "prefix": config.prefix,
         "secret": secret,
     }
-    if client_factory is not None:
-        client = client_factory(creds_payload)
-    else:
-        client = _GoogleCloudStorageAdapter(creds_payload)
+    try:
+        if client_factory is not None:
+            client = client_factory(creds_payload)
+        else:
+            client = _GoogleCloudStorageAdapter(creds_payload)
+    except GcsConfigError:
+        raise
+    except Exception as exc:
+        raise GcsConfigError(f"Failed to initialize GCS client: {exc}") from exc
     return config, client
 
 
@@ -422,6 +430,26 @@ def _safe_rel_object_path(rel: str) -> str:
     return cleaned
 
 
+def _upload_object_bytes(
+    client: CloudStorageClientProtocol,
+    bucket_name: str,
+    object_name: str,
+    data: bytes,
+    content_type: str,
+) -> str:
+    try:
+        return client.upload_bytes(
+            bucket_name,
+            object_name,
+            data,
+            content_type=content_type,
+        )
+    except GcsConfigError:
+        raise
+    except Exception as exc:
+        raise GcsConfigError(f"GCS upload failed for '{object_name}': {exc}") from exc
+
+
 def sync_job_to_gcs(
     db: Session,
     user_id: str,
@@ -447,11 +475,12 @@ def sync_job_to_gcs(
                 rel = child.relative_to(path_obj).as_posix()
                 safe_rel = _safe_rel_object_path(rel)
                 object_name = f"{base_prefix}/overlays/{safe_rel}"
-                uri = client.upload_bytes(
+                uri = _upload_object_bytes(
+                    client,
                     config.bucket_name,
                     object_name,
                     child.read_bytes(),
-                    content_type=_guess_content_type(child.name),
+                    _guess_content_type(child.name),
                 )
                 uploaded_uris.append(uri)
         else:
@@ -462,11 +491,12 @@ def sync_job_to_gcs(
             else:
                 safe_name = _safe_rel_object_path(path_obj.name)
                 object_name = f"{base_prefix}/{safe_name}"
-            uri = client.upload_bytes(
+            uri = _upload_object_bytes(
+                client,
                 config.bucket_name,
                 object_name,
                 path_obj.read_bytes(),
-                content_type=_guess_content_type(path_obj.name),
+                _guess_content_type(path_obj.name),
             )
             uploaded_uris.append(uri)
 
@@ -496,10 +526,21 @@ def _find_cqoffline_object_name(
         except Exception:
             continue
 
-    listed = client.list_prefix(bucket_name, f"{base_prefix}/")
+    try:
+        listed = client.list_prefix(bucket_name, f"{base_prefix}/")
+    except GcsConfigError:
+        raise
+    except Exception as exc:
+        raise GcsConfigError(f"GCS list_prefix failed for '{base_prefix}/': {exc}") from exc
+
     for obj_name in listed:
         if obj_name.endswith(".cqoffline.json"):
-            data = client.download_bytes(bucket_name, obj_name)
+            try:
+                data = client.download_bytes(bucket_name, obj_name)
+            except GcsConfigError:
+                raise
+            except Exception as exc:
+                raise GcsConfigError(f"GCS download failed for '{obj_name}': {exc}") from exc
             return obj_name, data
 
     raise GcsConfigError(f"No .cqoffline.json bundle found in gs://{bucket_name}/{base_prefix}/")
@@ -588,4 +629,9 @@ def delete_job_from_gcs(
 
     _, client = _resolve_gcs_client(db, user_id, kek, client_factory=client_factory)
     base_prefix = _job_gcs_prefix(config, job_id)
-    return int(client.delete_prefix(config.bucket_name, f"{base_prefix}/"))
+    try:
+        return int(client.delete_prefix(config.bucket_name, f"{base_prefix}/"))
+    except GcsConfigError:
+        raise
+    except Exception as exc:
+        raise GcsConfigError(f"GCS delete failed for '{base_prefix}/': {exc}") from exc

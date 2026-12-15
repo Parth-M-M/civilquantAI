@@ -831,3 +831,289 @@ def test_dpdp_job_delete_and_account_delete(tmp_path: Path) -> None:
         ).status_code
         == 401
     )
+
+
+def test_cross_tenant_post_rows_invalid_payload_returns_403_and_404_not_400(tmp_path: Path) -> None:
+    db_path = tmp_path / "tenant_rows.db"
+    data_root = tmp_path / "data"
+    app = create_app(
+        db_url=f"sqlite:///{db_path.as_posix()}",
+        data_root=data_root,
+        jwt_secret=TEST_JWT_SECRET,
+        master_kek=TEST_MASTER_KEK,
+    )
+    client_owner = TestClient(app)
+    client_intruder = TestClient(app)
+
+    headers_owner = _signup_and_login(client_owner, "row_owner@example.com")
+    headers_intruder = _signup_and_login(client_intruder, "row_intruder@example.com")
+
+    r_job = client_owner.post(
+        "/api/jobs",
+        headers=headers_owner,
+        files=[("files", ("beam.dxf", _sample_dxf_bytes(), "application/dxf"))],
+    )
+    assert r_job.status_code == 201
+    job_id = r_job.json()["job"]["id"]
+
+    invalid_payload = {"element_type": "INVALID_TYPE_123"}
+
+    # Cross-tenant POST /rows with invalid payload must return 403 (NOT 400)
+    r_cross = client_intruder.post(
+        f"/api/jobs/{job_id}/rows",
+        headers=headers_intruder,
+        json=invalid_payload,
+    )
+    assert r_cross.status_code == 403, r_cross.text
+
+    # Nonexistent job POST /rows with invalid payload must return 404 (NOT 400)
+    r_missing = client_owner.post(
+        "/api/jobs/nonexistent-job-999/rows",
+        headers=headers_owner,
+        json=invalid_payload,
+    )
+    assert r_missing.status_code == 404, r_missing.text
+
+
+def test_auto_run_false_resume_packet_limit_413_and_post_reset_jwt_401(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = _make_test_env(tmp_path)
+    headers = _signup_and_login(client, "autorun_reset@example.com", "OldPass#123")
+
+    # 1. Post-password-reset pre-existing access JWT returns 401 on /api/auth/me
+    old_access_cookie = client.cookies.get("cq_access_token")
+    assert old_access_cookie
+    r_forgot = client.post("/api/auth/forgot-password", json={"email": "autorun_reset@example.com"})
+    assert r_forgot.status_code == 200
+    reset_token = r_forgot.json()["reset_token"]
+    r_reset = client.post(
+        "/api/auth/reset-password",
+        json={"token": reset_token, "new_password": "NewPass#456"},
+    )
+    assert r_reset.status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+
+    # Re-login with new password
+    client.cookies.clear()
+    r_relogin = client.post(
+        "/api/auth/login",
+        json={"email": "autorun_reset@example.com", "password": "NewPass#456"},
+    )
+    assert r_relogin.status_code == 200
+    headers = {"X-CSRF-Token": r_relogin.json()["csrf_token"]}
+
+    # 2. auto_run=false upload stays at CREATED / INGEST, then /resume reaches Stage 3 pause
+    r_upload = client.post(
+        "/api/jobs?auto_run=false",
+        headers=headers,
+        files=[("files", ("beam.dxf", _sample_dxf_bytes(), "application/dxf"))],
+    )
+    assert r_upload.status_code == 201, r_upload.text
+    detail = r_upload.json()
+    job_id = detail["job"]["id"]
+    assert detail["job"]["status"] == "CREATED"
+    assert detail["job"]["active_stage"] == "INGEST"
+    assert detail["rows"] == []
+
+    r_resume = client.post(f"/api/jobs/{job_id}/resume", headers=headers)
+    assert r_resume.status_code == 200, r_resume.text
+    resumed = r_resume.json()
+    assert resumed["status"] == "AWAITING_MANUAL_VERIFICATION"
+    assert resumed["row_count"] >= 1
+
+    # 3. Packet byte limit (_STREAM_MAX_PACKET_BYTES) returns 413 across multiple small files
+    import app.web_api as web_api_mod
+
+    monkeypatch.setattr(web_api_mod, "_STREAM_MAX_FILE_BYTES", 10_000)
+    monkeypatch.setattr(web_api_mod, "_STREAM_MAX_PACKET_BYTES", 1500)
+    r_pkt_big = client.post(
+        "/api/jobs",
+        headers=headers,
+        files=[
+            ("files", ("p1.png", b"a" * 900, "image/png")),
+            ("files", ("p2.png", b"b" * 900, "image/png")),
+        ],
+    )
+    assert r_pkt_big.status_code == 413
+
+
+def test_gcs_sdk_errors_map_to_clean_400_in_http_routes(tmp_path: Path) -> None:
+    class _FailingSdkGcsClient(_FakeGcsClient):
+        def upload_bytes(self, *args, **kwargs):
+            raise RuntimeError("GCS upload 503 backendError")
+
+        def list_prefix(self, *args, **kwargs):
+            raise RuntimeError("GCS list 503 backendError")
+
+        def delete_prefix(self, *args, **kwargs):
+            raise RuntimeError("GCS delete 503 backendError")
+
+    failing_gcs = _FailingSdkGcsClient()
+    client, _, _ = _make_test_env(tmp_path, fake_gcs=failing_gcs)
+    headers = _signup_and_login(client, "gcs_http_err@example.com")
+
+    client.post(
+        "/api/settings/gcs",
+        headers=headers,
+        json={
+            "bucket_name": "cq-err-http-bucket",
+            "prefix": "p",
+            "auth_mode": "service_account",
+            "service_account_json": {"client_email": "sa@proj.iam.gserviceaccount.com"},
+        },
+    )
+
+    r_job = client.post(
+        "/api/jobs",
+        headers=headers,
+        files=[("files", ("beam.dxf", _sample_dxf_bytes(), "application/dxf"))],
+    )
+    assert r_job.status_code == 201
+    job_id = r_job.json()["job"]["id"]
+    rows = r_job.json()["rows"]
+
+    for r in rows:
+        if ":plan:" in r["row_id"]:
+            client.post(
+                f"/api/jobs/{job_id}/rows/{r['row_id']}/exclude",
+                headers=headers,
+                json={"reason": "Plan tag"},
+            )
+        else:
+            client.patch(
+                f"/api/jobs/{job_id}/rows/{r['row_id']}",
+                headers=headers,
+                json={"span_or_length": "4500mm"},
+            )
+            client.post(
+                f"/api/jobs/{job_id}/rows/{r['row_id']}/approve",
+                headers=headers,
+                json={"acknowledge_review_flag": True},
+            )
+    client.post(
+        f"/api/jobs/{job_id}/signoff",
+        headers=headers,
+        json={"acknowledged_warnings": r_job.json().get("is_code_warnings", []), "allow_review_ack": True},
+    )
+    r_calc = client.post(
+        f"/api/jobs/{job_id}/calculate",
+        headers=headers,
+        json={"mix_config": {"mode": "nominal_m20", "concrete_grade": "M25", "steel_grade": "Fe500"}},
+    )
+    assert r_calc.status_code == 200 and r_calc.json()["stage5_unlocked"] is True
+
+    r_push = client.post(f"/api/jobs/{job_id}/sync-gcs", headers=headers, json={"action": "push"})
+    assert r_push.status_code == 400
+    assert "503 backendError" in r_push.json()["detail"]
+
+    r_pull = client.post(f"/api/jobs/{job_id}/sync-gcs", headers=headers, json={"action": "pull"})
+    assert r_pull.status_code == 400
+
+    r_del_job = client.delete(f"/api/jobs/{job_id}", headers=headers)
+    assert r_del_job.status_code == 400
+    assert "503 backendError" in r_del_job.json()["detail"]
+
+    r_del_acct = client.delete("/api/auth/account", headers=headers)
+    assert r_del_acct.status_code == 400
+    assert "503 backendError" in r_del_acct.json()["detail"]
+
+
+def test_ui_html_gcs_auth_toggle_null_secrets_page_reset_and_single_upload_fetch(
+    tmp_path: Path,
+) -> None:
+    client, _, _ = _make_test_env(tmp_path)
+    html = client.get("/").text
+
+    # 1. syncGcsAuthModeUi helper exists and is called inside loadGcsConfig
+    assert "function syncGcsAuthModeUi()" in html
+    load_gcs_start = html.index("async function loadGcsConfig()")
+    load_gcs_end = html.index("async function loadJobsList(", load_gcs_start)
+    load_gcs_body = html[load_gcs_start:load_gcs_end]
+    assert "syncGcsAuthModeUi();" in load_gcs_body
+
+    # 2. btnSaveGcs sends null for blank secrets and clears inputs after saving
+    save_gcs_start = html.index('$("btnSaveGcs").addEventListener')
+    save_gcs_end = html.index('$("btnTestGcs").addEventListener', save_gcs_start)
+    save_gcs_body = html[save_gcs_start:save_gcs_end]
+    assert "|| null" in save_gcs_body
+    assert '$("gcsSaJson").value = ""' in save_gcs_body
+    assert '$("gcsOauthToken").value = ""' in save_gcs_body
+
+    # 3. renderCurrentJob validates state.selectedPageKey is present in pages
+    render_start = html.index("function renderCurrentJob()")
+    render_end = html.index("function refreshViewportImage()", render_start)
+    render_body = html[render_start:render_end]
+    assert "includes(state.selectedPageKey)" in render_body
+
+    # 4. logout, deleteAccount, selectJob(""), and deleteJob clear selectedPageKey & selectedRowId
+    for marker in (
+        "async function selectJob(jobId)",
+        '$("btnLogout").addEventListener',
+        '$("btnDeleteAccount").addEventListener',
+        '$("btnDeleteJob").addEventListener',
+    ):
+        idx = html.index(marker)
+        snippet = html[idx : idx + 600]
+        assert 'state.selectedPageKey = ""' in snippet, f"Missing selectedPageKey reset in {marker}"
+        assert 'state.selectedRowId = ""' in snippet, f"Missing selectedRowId reset in {marker}"
+
+    # 5. btnUploadJob does not call redundant selectJob + refreshSession triple-fetch
+    upload_start = html.index('$("btnUploadJob").addEventListener')
+    upload_end = html.index('$("jobSelect").addEventListener', upload_start)
+    upload_body = html[upload_start:upload_end]
+    assert "refreshSession()" not in upload_body
+    assert "await selectJob(" not in upload_body
+
+
+def test_import_web_api_does_not_create_db_eagerly_and_supports_with_and_direct_testclient(
+    tmp_path: Path,
+) -> None:
+    import os
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[2]
+    isolated_data_root = tmp_path / "isolated_import_data"
+    env = dict(os.environ)
+    env["CIVILQUANT_DATA_ROOT"] = str(isolated_data_root)
+    env.pop("CIVILQUANT_DB_URL", None)
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'backend'); import app.web_api"],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    assert not isolated_data_root.exists(), (
+        "Importing app.web_api must not eagerly create data_root or civilquant.db"
+    )
+    assert not (repo_root / "backend" / "data" / "civilquant.db").exists(), (
+        "Importing app.web_api must not eagerly create backend/data/civilquant.db"
+    )
+
+    # Both `with TestClient(app)` and direct `TestClient(app)` work cleanly
+    db1 = tmp_path / "with_ctx.db"
+    app1 = create_app(
+        db_url=f"sqlite:///{db1.as_posix()}",
+        data_root=tmp_path / "d1",
+        jwt_secret=TEST_JWT_SECRET,
+        master_kek=TEST_MASTER_KEK,
+    )
+    with TestClient(app1) as c1:
+        assert c1.get("/api/auth/me").status_code == 401
+        assert db1.is_file()
+
+    db2 = tmp_path / "direct_client.db"
+    app2 = create_app(
+        db_url=f"sqlite:///{db2.as_posix()}",
+        data_root=tmp_path / "d2",
+        jwt_secret=TEST_JWT_SECRET,
+        master_kek=TEST_MASTER_KEK,
+    )
+    c2 = TestClient(app2)
+    assert c2.get("/api/auth/me").status_code == 401
+    assert db2.is_file()
+

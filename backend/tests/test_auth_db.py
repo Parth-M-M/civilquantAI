@@ -28,6 +28,7 @@ from app.auth import (  # noqa: E402
     login_user,
     logout_user,
     reset_password_with_token,
+    resolve_jwt_secret,
     signup_user,
     verify_csrf_double_submit,
     verify_email_with_token,
@@ -521,4 +522,37 @@ def test_empty_secret_exact_expiry_boundary_and_deleted_user_logout(db_env) -> N
     delete_user_account(session, user.id)
     with pytest.raises(TokenRevokedError):
         logout_user(session, token, TEST_JWT_SECRET)
+
+
+def test_resolve_jwt_secret_fails_closed_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CIVILQUANT_JWT_SECRET", raising=False)
+    for env_val in ("prod", "production", "PRODUCTION"):
+        monkeypatch.setenv("CIVILQUANT_ENV", env_val)
+        with pytest.raises(AuthError, match="CIVILQUANT_JWT_SECRET"):
+            resolve_jwt_secret()
+        # Explicit secret argument overrides env requirement
+        assert resolve_jwt_secret("explicit-prod-secret") == "explicit-prod-secret"
+
+    monkeypatch.setenv("CIVILQUANT_JWT_SECRET", "env-prod-secret")
+    assert resolve_jwt_secret() == "env-prod-secret"
+
+    monkeypatch.delenv("CIVILQUANT_JWT_SECRET", raising=False)
+    monkeypatch.setenv("CIVILQUANT_ENV", "development")
+    assert len(resolve_jwt_secret()) >= 16
+
+
+def test_google_oauth_rejects_non_boolean_email_verified_strings(db_env) -> None:
+    _, session, _ = db_env
+    for bad_verified in ("false", "true", "0", 1, None):
+        with pytest.raises(AuthError, match="verified"):
+            login_or_link_google_oauth(
+                session,
+                {
+                    "sub": f"g-sub-bad-{bad_verified}",
+                    "email": "strverify@gmail.com",
+                    "email_verified": bad_verified,
+                },
+                TEST_JWT_SECRET,
+            )
+
 

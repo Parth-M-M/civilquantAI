@@ -748,6 +748,12 @@
       });
     }
 
+    function syncGcsAuthModeUi() {
+      const isSa = $("gcsAuthMode").value === "service_account";
+      $("gcsSaGroup").classList.toggle("hidden", !isSa);
+      $("gcsOauthGroup").classList.toggle("hidden", isSa);
+    }
+
     async function loadGcsConfig() {
       const res = await apiFetch("/api/settings/gcs");
       if (res.least_privilege_note) {
@@ -756,21 +762,26 @@
       const cfg = res.config;
       if (!cfg) {
         $("gcsStatusSummary").textContent = "Not configured.";
+        syncGcsAuthModeUi();
         return;
       }
       $("gcsBucket").value = cfg.bucket_name || "";
       $("gcsPrefix").value = cfg.prefix || "";
       $("gcsAuthMode").value = cfg.auth_mode || "service_account";
+      syncGcsAuthModeUi();
       $("gcsStatusSummary").textContent = `Bucket: gs://${cfg.bucket_name}/${cfg.prefix || ""} | Cred: ${cfg.masked_credential} | Verified: ${cfg.verified_at || "No"}`;
     }
 
-    async function loadJobsList() {
+    async function loadJobsList(opts = {}) {
+      const { skipSelect = false } = opts;
       const res = await apiFetch("/api/jobs");
       state.jobs = res.jobs || [];
       const sel = $("jobSelect");
       if (state.jobs.length === 0) {
         sel.innerHTML = '<option value="">-- No jobs yet --</option>';
         state.currentJob = null;
+        state.selectedPageKey = "";
+        state.selectedRowId = "";
         renderCurrentJob();
         return;
       }
@@ -783,19 +794,23 @@
         .join("");
       const targetId = state.jobs.some((j) => j.id === prevId) ? prevId : state.jobs[0].id;
       sel.value = targetId;
-      await selectJob(targetId);
+      if (!skipSelect) {
+        await selectJob(targetId);
+      }
     }
 
     async function selectJob(jobId) {
       if (!jobId) {
         state.currentJob = null;
+        state.selectedPageKey = "";
+        state.selectedRowId = "";
         renderCurrentJob();
         return;
       }
       const detail = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
       state.currentJob = detail;
       if (!detail.rows.some((r) => r.row_id === state.selectedRowId)) {
-        state.selectedRowId = detail.rows.length ? detail.rows[0].row_id : null;
+        state.selectedRowId = detail.rows.length ? detail.rows[0].row_id : "";
       }
       renderCurrentJob();
     }
@@ -861,6 +876,7 @@
 
       // Page switcher
       const pages = d.pages || [];
+      const pageKeys = pages.map((p) => `${p.source_file}::${p.page_number}`);
       $("pageSwitcher").innerHTML = pages.length
         ? pages
             .map((p) => {
@@ -869,10 +885,10 @@
             })
             .join("")
         : '<option value="">No rendered pages</option>';
-      if (!state.selectedPageKey && pages.length) {
-        state.selectedPageKey = `${pages[0].source_file}::${pages[0].page_number}`;
+      if (!state.selectedPageKey || !pageKeys.includes(state.selectedPageKey)) {
+        state.selectedPageKey = pageKeys.length ? pageKeys[0] : "";
       }
-      if (state.selectedPageKey) $("pageSwitcher").value = state.selectedPageKey;
+      $("pageSwitcher").value = state.selectedPageKey;
 
       renderRowsTable(d.rows || []);
       renderWarningsChecklist(d.is_code_warnings || []);
@@ -1310,6 +1326,8 @@
         await apiFetch("/api/auth/logout", { method: "POST" });
         state.csrfToken = null;
         state.currentJob = null;
+        state.selectedPageKey = "";
+        state.selectedRowId = "";
         setAuthenticatedUi(null, null);
         showAlert("Logged out.", "info");
       } catch (err) {
@@ -1323,6 +1341,8 @@
         await apiFetch("/api/auth/account", { method: "DELETE" });
         state.csrfToken = null;
         state.currentJob = null;
+        state.selectedPageKey = "";
+        state.selectedRowId = "";
         setAuthenticatedUi(null, null);
         showAlert("Account and all data permanently deleted.", "info");
       } catch (err) {
@@ -1337,11 +1357,7 @@
       $("settingsDrawer").classList.add("hidden");
     });
 
-    $("gcsAuthMode").addEventListener("change", () => {
-      const isSa = $("gcsAuthMode").value === "service_account";
-      $("gcsSaGroup").classList.toggle("hidden", !isSa);
-      $("gcsOauthGroup").classList.toggle("hidden", isSa);
-    });
+    $("gcsAuthMode").addEventListener("change", syncGcsAuthModeUi);
 
     $("btnSaveSlot").addEventListener("click", async () => {
       try {
@@ -1372,6 +1388,8 @@
     $("btnSaveGcs").addEventListener("click", async () => {
       try {
         const mode = $("gcsAuthMode").value;
+        const saVal = $("gcsSaJson").value.trim() || null;
+        const oauthVal = $("gcsOauthToken").value.trim() || null;
         await apiFetch("/api/settings/gcs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1379,10 +1397,12 @@
             bucket_name: $("gcsBucket").value.trim(),
             prefix: $("gcsPrefix").value.trim(),
             auth_mode: mode,
-            service_account_json: mode === "service_account" ? $("gcsSaJson").value : null,
-            oauth_refresh_token: mode === "oauth_refresh" ? $("gcsOauthToken").value : null,
+            service_account_json: mode === "service_account" ? saVal : null,
+            oauth_refresh_token: mode === "oauth_refresh" ? oauthVal : null,
           }),
         });
+        $("gcsSaJson").value = "";
+        $("gcsOauthToken").value = "";
         await loadGcsConfig();
         showAlert("GCS config encrypted and saved.", "ok");
       } catch (err) {
@@ -1422,10 +1442,12 @@
         showAlert("Running Stage 0 -> 2B extraction...", "info");
         const detail = await apiFetch("/api/jobs", { method: "POST", body: fd });
         state.currentJob = detail;
-        state.selectedRowId = detail.rows && detail.rows.length ? detail.rows[0].row_id : null;
-        await loadJobsList();
-        await selectJob(detail.job.id);
-        await refreshSession();
+        state.selectedRowId = detail.rows && detail.rows.length ? detail.rows[0].row_id : "";
+        state.selectedPageKey = "";
+        renderCurrentJob();
+        await loadJobsList({ skipSelect: true });
+        const me = await apiFetch("/api/auth/me");
+        setAuthenticatedUi(me.user, me.token_usage);
         showAlert(`Job ${detail.job.id.slice(0, 10)} paused at Stage 3 for verification.`, "ok");
       } catch (err) {
         showAlert(err.message, "danger");
@@ -1451,6 +1473,8 @@
       try {
         await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}`, { method: "DELETE" });
         state.currentJob = null;
+        state.selectedPageKey = "";
+        state.selectedRowId = "";
         await loadJobsList();
         showAlert("Job permanently deleted.", "info");
       } catch (err) {

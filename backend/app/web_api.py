@@ -6,7 +6,9 @@ import dataclasses
 import json
 import os
 import shutil
-from collections.abc import Callable, Generator
+import threading
+from collections.abc import AsyncIterator, Callable, Generator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -459,7 +461,6 @@ def create_app(
         if data_root is not None
         else os.environ.get("CIVILQUANT_DATA_ROOT", Path(__file__).resolve().parents[1] / "data")
     )
-    resolved_data_root.mkdir(parents=True, exist_ok=True)
 
     resolved_db_url = (
         db_url
@@ -472,13 +473,33 @@ def create_app(
     resolved_jwt_secret = resolve_jwt_secret(jwt_secret)
     resolved_kek = resolve_master_kek(master_kek)
 
-    engine = create_db_engine(resolved_db_url)
-    init_db(engine)
-    session_factory = make_session_factory(engine)
+    db_lock = threading.Lock()
+    db_state: dict[str, Any] = {"engine": None, "session_factory": None}
 
-    app = FastAPI(title="CivilQuant API", version="1.0.0")
+    def _ensure_db_ready() -> Any:
+        factory = db_state["session_factory"]
+        if factory is not None:
+            return factory
+        with db_lock:
+            factory = db_state["session_factory"]
+            if factory is None:
+                resolved_data_root.mkdir(parents=True, exist_ok=True)
+                engine = create_db_engine(resolved_db_url)
+                init_db(engine)
+                factory = make_session_factory(engine)
+                db_state["engine"] = engine
+                db_state["session_factory"] = factory
+            return factory
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        _ensure_db_ready()
+        yield
+
+    app = FastAPI(title="CivilQuant API", version="1.0.0", lifespan=_lifespan)
 
     def get_db() -> Generator[Session, None, None]:
+        session_factory = _ensure_db_ready()
         db = session_factory()
         try:
             yield db
@@ -1138,17 +1159,18 @@ def create_app(
     ) -> dict[str, Any]:
         user, _ = auth_ctx
         body = await _optional_json_dict(request)
-        row_payload = dict(body.get("row")) if isinstance(body.get("row"), dict) else dict(body)
-        if not str(row_payload.get("row_id") or "").strip():
-            row_payload["row_id"] = f"manual_{uuid4().hex[:8]}"
-        if not str(row_payload.get("source_file") or "").strip():
-            first_file = db.scalar(
-                select(JobFile).where(JobFile.job_id == job_id).order_by(JobFile.id.asc())
-            )
-            row_payload["source_file"] = first_file.source_file if first_file else "manual.dxf"
-        row_payload.setdefault("page_number", 1)
-
         try:
+            _require_user_job(db, user.id, job_id)
+            row_payload = dict(body.get("row")) if isinstance(body.get("row"), dict) else dict(body)
+            if not str(row_payload.get("row_id") or "").strip():
+                row_payload["row_id"] = f"manual_{uuid4().hex[:8]}"
+            if not str(row_payload.get("source_file") or "").strip():
+                first_file = db.scalar(
+                    select(JobFile).where(JobFile.job_id == job_id).order_by(JobFile.id.asc())
+                )
+                row_payload["source_file"] = first_file.source_file if first_file else "manual.dxf"
+            row_payload.setdefault("page_number", 1)
+
             row_obj = InternalRowState.model_validate(row_payload)
             res = add_stage3_row(db, user.id, job_id, row_obj, edited_by=user.email)
         except Exception as exc:
