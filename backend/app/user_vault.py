@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -42,6 +43,7 @@ _HOSTED_BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
     ".internal",
     ".localdomain",
 )
+_SELF_HOSTED_LOCAL_PROVIDERS: frozenset[str] = frozenset({"ollama", "openai_compatible"})
 
 
 class VaultSecurityError(ValueError):
@@ -162,9 +164,13 @@ def mask_secret(secret: str) -> str:
     return f"{secret[:4]}••••{secret[-4:]}"
 
 
-def _check_ip_literal(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, *, is_self_hosted: bool) -> None:
+def _is_blocked_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_local: bool,
+) -> None:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        _check_ip_literal(ip_obj.ipv4_mapped, is_self_hosted=is_self_hosted)
+        _is_blocked_ip(ip_obj.ipv4_mapped, allow_local=allow_local)
         return
 
     if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
@@ -173,9 +179,24 @@ def _check_ip_literal(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, *, 
     if str(ip_obj).lower() in {"169.254.169.254", "169.254.170.2", "fd00:ec2::254"}:
         raise UnsafeBaseUrlError(f"Blocked cloud metadata address: {ip_obj}")
 
-    if not is_self_hosted:
+    if not allow_local:
         if ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_reserved or not ip_obj.is_global:
             raise UnsafeBaseUrlError(f"Blocked private or loopback address in hosted mode: {ip_obj}")
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        return None
+    ip_v4 = ipaddress.IPv4Address(packed)
+    if str(ip_v4) != host:
+        raise UnsafeBaseUrlError(f"Non-canonical IPv4 address is not permitted: {host}")
+    return ip_v4
 
 
 def validate_provider_base_url(
@@ -184,7 +205,7 @@ def validate_provider_base_url(
     deployment_mode: str | None = None,
 ) -> str | None:
     """Validate provider base_url against SSRF rules for hosted vs self_hosted deployments."""
-    _ = provider
+    norm_provider = _normalize_provider(provider)
     if base_url is None:
         return None
     raw = str(base_url).strip()
@@ -206,23 +227,24 @@ def validate_provider_base_url(
         else os.environ.get("CIVILQUANT_DEPLOYMENT_MODE", "hosted")
     )
     is_self_hosted = mode.strip().lower() == "self_hosted"
+    allow_local_http = is_self_hosted and norm_provider in _SELF_HOSTED_LOCAL_PROVIDERS
 
-    if not is_self_hosted and scheme != "https":
-        raise UnsafeBaseUrlError("Provider base_url must use https in hosted mode.")
+    if not allow_local_http and scheme != "https":
+        raise UnsafeBaseUrlError(
+            f"Provider '{norm_provider}' base_url must use https in this deployment mode."
+        )
 
     host = parsed.hostname.rstrip(".").lower()
     if host in _ALWAYS_BLOCKED_HOSTS:
         raise UnsafeBaseUrlError(f"Blocked cloud metadata host: {host}")
 
-    try:
-        ip_obj = ipaddress.ip_address(host)
-    except ValueError:
-        ip_obj = None
-
+    ip_obj = _parse_ip_literal(host)
     if ip_obj is not None:
-        _check_ip_literal(ip_obj, is_self_hosted=is_self_hosted)
+        _is_blocked_ip(ip_obj, allow_local=allow_local_http)
     else:
-        if not is_self_hosted:
+        if ":" in host:
+            raise UnsafeBaseUrlError(f"Malformed IPv6 host literal: {host}")
+        if not allow_local_http:
             if (
                 host == "localhost"
                 or host.endswith(_HOSTED_BLOCKED_HOST_SUFFIXES)
@@ -333,11 +355,6 @@ def upsert_vault_slot(
         )
         db.add(slot)
     else:
-        slot.priority = int(priority)
-        slot.provider = norm_provider
-        slot.model_chain_json = json.dumps(cleaned_chain)
-        slot.base_url = validated_url
-        slot.is_active = bool(is_active)
         if api_key is not None and api_key.strip():
             raw_secret = api_key.strip()
             enc_dek, enc_api_key, nonce = encrypt_secret(raw_secret, effective_kek)
@@ -346,11 +363,13 @@ def upsert_vault_slot(
             slot.nonce = nonce
             masked_preview = mask_secret(raw_secret)
         else:
-            try:
-                decrypted = decrypt_secret(slot.enc_dek, slot.enc_api_key, slot.nonce, effective_kek)
-                masked_preview = mask_secret(decrypted)
-            except VaultSecurityError:
-                masked_preview = "••••"
+            decrypted = decrypt_secret(slot.enc_dek, slot.enc_api_key, slot.nonce, effective_kek)
+            masked_preview = mask_secret(decrypted)
+        slot.priority = int(priority)
+        slot.provider = norm_provider
+        slot.model_chain_json = json.dumps(cleaned_chain)
+        slot.base_url = validated_url
+        slot.is_active = bool(is_active)
 
     db.commit()
     db.refresh(slot)

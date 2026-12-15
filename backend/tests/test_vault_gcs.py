@@ -678,3 +678,261 @@ def test_import_cqoffline_from_gcs_invalidates_signoff_on_resignoff_or_sha_misma
     # 4. Cross-tenant import blocked
     with pytest.raises(GcsConfigError):
         import_cqoffline_from_gcs(db, user_b.id, job.id, kek, client_factory=lambda _c: fake_gcs)
+
+
+
+def test_ssrf_noncanonical_ipv4_and_self_hosted_provider_scoping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CIVILQUANT_DEPLOYMENT_MODE", raising=False)
+
+    non_canonical_and_mapped = [
+        "https://[::ffff:169.254.169.254]/latest/meta-data",
+        "https://[::ffff:127.0.0.1]/v1",
+        "https://0251.0376.0251.0376/latest/meta-data",
+        "https://0xa9.0xfe.0xa9.0xfe/latest/meta-data",
+        "https://2852039166/latest/meta-data",
+        "https://0177.0.0.1/v1",
+        "https://0x7f000001/v1",
+        "https://127.1/v1",
+    ]
+    for bad_url in non_canonical_and_mapped:
+        with pytest.raises(UnsafeBaseUrlError):
+            validate_provider_base_url("openai", bad_url)
+
+    # Even in self_hosted mode, non-canonical IPv4 and IPv4-mapped metadata remain blocked
+    for still_blocked in [
+        "http://[::ffff:169.254.169.254]/latest/meta-data",
+        "http://0251.0376.0251.0376/latest/meta-data",
+        "http://0xa9.0xfe.0xa9.0xfe/latest/meta-data",
+        "http://2852039166/latest/meta-data",
+        "http://127.1:11434/v1",
+    ]:
+        with pytest.raises(UnsafeBaseUrlError):
+            validate_provider_base_url("ollama", still_blocked, deployment_mode="self_hosted")
+
+    # self_hosted allows http/loopback/private ONLY for ollama and openai_compatible
+    assert (
+        validate_provider_base_url(
+            "openai_compatible",
+            "http://192.168.1.25:8000/v1/",
+            deployment_mode="self_hosted",
+        )
+        == "http://192.168.1.25:8000/v1"
+    )
+    assert (
+        validate_provider_base_url(
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            deployment_mode="self_hosted",
+        )
+        == "http://127.0.0.1:11434/v1"
+    )
+
+    # Hosted-only providers remain strict even in self_hosted mode
+    for hosted_provider in ("gemini", "openai", "openrouter", "groq", "kimi", "mistral", "anthropic"):
+        with pytest.raises(UnsafeBaseUrlError):
+            validate_provider_base_url(
+                hosted_provider,
+                "http://127.0.0.1:11434/v1",
+                deployment_mode="self_hosted",
+            )
+        with pytest.raises(UnsafeBaseUrlError):
+            validate_provider_base_url(
+                hosted_provider,
+                "https://127.0.0.1:11434/v1",
+                deployment_mode="self_hosted",
+            )
+        with pytest.raises(UnsafeBaseUrlError):
+            validate_provider_base_url(
+                hosted_provider,
+                "http://api.openai.com/v1",
+                deployment_mode="self_hosted",
+            )
+
+
+def test_upsert_vault_slot_update_preserves_or_rotates_key_and_fails_on_wrong_kek(db_env) -> None:
+    db, _ = db_env
+    kek = resolve_master_kek("slot-update-kek-1")
+    wrong_kek = resolve_master_kek("slot-update-kek-2")
+    user, _ = signup_user(db, "update_slot@example.com", "StrongPass123!")
+
+    created = upsert_vault_slot(
+        db,
+        user.id,
+        "gemini",
+        "AIzaSyntheticOriginal9xQp",
+        kek=kek,
+        priority=1,
+        model_chain=["gemini-2.5-flash"],
+    )
+
+    # Updating metadata with api_key=None and wrong_kek must fail instead of masking as ••••
+    with pytest.raises(VaultSecurityError):
+        upsert_vault_slot(
+            db,
+            user.id,
+            "gemini",
+            None,
+            kek=wrong_kek,
+            slot_id=created["id"],
+            priority=2,
+            model_chain=["gemini-2.5-pro"],
+        )
+
+    # Updating metadata with api_key=None and correct kek preserves existing secret
+    updated_meta = upsert_vault_slot(
+        db,
+        user.id,
+        "gemini",
+        None,
+        kek=kek,
+        slot_id=created["id"],
+        priority=2,
+        model_chain=["gemini-2.5-pro"],
+    )
+    assert updated_meta["priority"] == 2
+    assert updated_meta["model_chain"] == ["gemini-2.5-pro"]
+    assert updated_meta["masked_key"] == "AIza••••9xQp"
+    active = get_active_decrypted_slots(db, user.id, kek)
+    assert active[0]["api_key"] == "AIzaSyntheticOriginal9xQp"
+
+    # Providing a new api_key rotates the encrypted secret
+    rotated = upsert_vault_slot(
+        db,
+        user.id,
+        "gemini",
+        "AIzaSyntheticRotated7zKm",
+        kek=kek,
+        slot_id=created["id"],
+        priority=1,
+        model_chain=["gemini-2.5-pro"],
+    )
+    assert rotated["masked_key"] == "AIza••••7zKm"
+    active_after = get_active_decrypted_slots(db, user.id, kek)
+    assert active_after[0]["api_key"] == "AIzaSyntheticRotated7zKm"
+
+
+def test_gcs_empty_dict_rejected_and_missing_sha_invalidates_only_valid_signoffs(db_env) -> None:
+    db, _ = db_env
+    kek = resolve_master_kek("gcs-edge-cases-kek")
+    user, _ = signup_user(db, "gcs_edge@example.com", "StrongPass123!")
+
+    with pytest.raises(GcsConfigError):
+        save_gcs_config(
+            db,
+            user.id,
+            "civilquant-edge-bucket",
+            auth_mode="service_account",
+            service_account_json={},
+            kek=kek,
+        )
+
+    with pytest.raises(GcsConfigError):
+        save_gcs_config(
+            db,
+            user.id,
+            "civilquant-edge-bucket",
+            auth_mode="service_account",
+            service_account_json="{}",
+            kek=kek,
+        )
+
+    save_gcs_config(
+        db,
+        user.id,
+        "civilquant-edge-bucket",
+        prefix="edge",
+        auth_mode="service_account",
+        service_account_json={"type": "service_account", "client_email": "cq@demo.iam.gserviceaccount.com"},
+        kek=kek,
+    )
+
+    job = Job(
+        id="job_edge_1",
+        user_id=user.id,
+        status="READY_FOR_EXPORT",
+        active_stage="EXPORT",
+        verifier_status="PASSED",
+        baseline_status="PASSED",
+        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+    )
+    db.add(job)
+    prior_invalid = SignOffRecordModel(
+        id="so_prior_invalid",
+        job_id=job.id,
+        signed_by=user.email,
+        snapshot_sha256="sha_old",
+        acknowledged_warnings_json="[]",
+        is_valid=False,
+        invalidated_reason="CALC_AUTO_PATCH",
+    )
+    current_valid = SignOffRecordModel(
+        id="so_current_valid",
+        job_id=job.id,
+        signed_by=user.email,
+        snapshot_sha256="sha_current",
+        acknowledged_warnings_json="[]",
+        is_valid=True,
+    )
+    db.add_all([prior_invalid, current_valid])
+    db.commit()
+
+    fake_gcs = FakeGcsClient()
+    obj_path = "edge/job_edge_1/project.cqoffline.json"
+
+    # Missing source_snapshot_sha256 when valid_signoffs exists -> invalidates ONLY valid signoffs
+    fake_gcs.upload_bytes(
+        "civilquant-edge-bucket",
+        obj_path,
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "job_id": job.id,
+                "requires_web_resignoff": False,
+                "members": [],
+            }
+        ).encode("utf-8"),
+    )
+    res_missing_sha = import_cqoffline_from_gcs(db, user.id, job.id, kek, client_factory=lambda _c: fake_gcs)
+    assert res_missing_sha["signoff_invalidated"] is True
+    assert res_missing_sha["requires_web_resignoff"] is True
+
+    db.refresh(prior_invalid)
+    db.refresh(current_valid)
+    db.refresh(job)
+    assert prior_invalid.is_valid is False
+    assert prior_invalid.invalidated_reason == "CALC_AUTO_PATCH"
+    assert current_valid.is_valid is False
+    assert current_valid.invalidated_reason == "ANDROID_OFFLINE_EDIT"
+    assert job.status == "AWAITING_MANUAL_VERIFICATION"
+
+    # Blank source_snapshot_sha256 also triggers invalidation
+    current_valid_2 = SignOffRecordModel(
+        id="so_current_valid_2",
+        job_id=job.id,
+        signed_by=user.email,
+        snapshot_sha256="sha_current_2",
+        acknowledged_warnings_json="[]",
+        is_valid=True,
+    )
+    job.status = "READY_FOR_EXPORT"
+    db.add(current_valid_2)
+    db.commit()
+
+    fake_gcs.upload_bytes(
+        "civilquant-edge-bucket",
+        obj_path,
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "job_id": job.id,
+                "source_snapshot_sha256": "   ",
+                "requires_web_resignoff": False,
+                "members": [],
+            }
+        ).encode("utf-8"),
+    )
+    res_blank_sha = import_cqoffline_from_gcs(db, user.id, job.id, kek, client_factory=lambda _c: fake_gcs)
+    assert res_blank_sha["signoff_invalidated"] is True
+    db.refresh(current_valid_2)
+    assert current_valid_2.is_valid is False
+    assert current_valid_2.invalidated_reason == "ANDROID_OFFLINE_EDIT"

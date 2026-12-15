@@ -264,6 +264,8 @@ def save_gcs_config(
     if mode == "service_account":
         if service_account_json is not None:
             if isinstance(service_account_json, dict):
+                if not service_account_json:
+                    raise GcsConfigError("service_account_json must be a non-empty JSON object.")
                 sa_obj = service_account_json
                 sa_text = json.dumps(sa_obj)
             elif isinstance(service_account_json, str) and service_account_json.strip():
@@ -541,17 +543,17 @@ def import_cqoffline_from_gcs(
         ).all()
     )
     valid_signoffs = [row for row in signoff_rows if row.is_valid]
-    bundle_sha = bundle.get("source_snapshot_sha256")
+    raw_sha = bundle.get("source_snapshot_sha256")
+    bundle_sha = raw_sha.strip() if isinstance(raw_sha, str) else ""
     sha_mismatch = bool(
         valid_signoffs
-        and "source_snapshot_sha256" in bundle
-        and any(bundle_sha != row.snapshot_sha256 for row in valid_signoffs)
+        and (not bundle_sha or any(bundle_sha != row.snapshot_sha256 for row in valid_signoffs))
     )
-    requires_resignoff = bool(bundle.get("requires_web_resignoff") is True)
-    should_invalidate = requires_resignoff or sha_mismatch
+    requires_resignoff = bool(bundle.get("requires_web_resignoff") is True) or sha_mismatch
+    should_invalidate = requires_resignoff
 
     if should_invalidate:
-        for row in signoff_rows:
+        for row in valid_signoffs:
             row.is_valid = False
             row.invalidated_reason = "ANDROID_OFFLINE_EDIT"
         job.status = "AWAITING_MANUAL_VERIFICATION"
