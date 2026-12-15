@@ -280,9 +280,20 @@ class CivilQuantApiClient(
     baseUrl: String,
     private val transport: HttpTransport = UrlConnectionHttpTransport(),
 ) {
-    private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+    @Volatile
+    private var normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
     private val gson: Gson = GsonBuilder().create()
     private val mapType = object : TypeToken<Map<String, Any?>>() {}.type
+
+    fun currentBaseUrl(): String = normalizedBaseUrl
+
+    fun setBaseUrl(baseUrl: String) {
+        val cleaned = baseUrl.trim().trimEnd('/')
+        require(cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+            "Server URL must start with http:// or https://"
+        }
+        normalizedBaseUrl = cleaned
+    }
 
     private var accessToken: String? = null
     private var csrfToken: String? = null
