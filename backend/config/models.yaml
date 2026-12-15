@@ -1,0 +1,98 @@
+schema_version: "1.0"
+
+providers:
+  gemini:
+    display_name: "Google Gemini"
+    wire_protocol: "gemini"
+    default_base_url: "https://generativelanguage.googleapis.com/v1beta"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "gemini-2.5-flash"
+      - "gemini-2.5-pro"
+      - "gemini-2.0-flash"
+
+  openai:
+    display_name: "OpenAI"
+    wire_protocol: "openai_compatible"
+    default_base_url: "https://api.openai.com/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "gpt-4o"
+      - "gpt-4o-mini"
+      - "gpt-4.1-mini"
+
+  openrouter:
+    display_name: "OpenRouter"
+    wire_protocol: "openai_compatible"
+    default_base_url: "https://openrouter.ai/api/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "google/gemini-2.5-flash"
+      - "openai/gpt-4o-mini"
+      - "anthropic/claude-3.5-sonnet"
+
+  groq:
+    display_name: "Groq"
+    wire_protocol: "openai_compatible"
+    default_base_url: "https://api.groq.com/openai/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "meta-llama/llama-4-scout-17b-16e-instruct"
+      - "llama-3.3-70b-versatile"
+
+  kimi:
+    display_name: "Kimi (Moonshot AI)"
+    wire_protocol: "openai_compatible"
+    default_base_url: "https://api.moonshot.ai/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "kimi-k2-0711-preview"
+      - "moonshot-v1-32k"
+      - "moonshot-v1-8k"
+
+  mistral:
+    display_name: "Mistral AI"
+    wire_protocol: "openai_compatible"
+    default_base_url: "https://api.mistral.ai/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "pixtral-large-latest"
+      - "mistral-large-latest"
+      - "mistral-small-latest"
+
+  anthropic:
+    display_name: "Anthropic Claude"
+    wire_protocol: "anthropic"
+    default_base_url: "https://api.anthropic.com/v1"
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "claude-sonnet-4-20250514"
+      - "claude-3-5-haiku-latest"
+
+  ollama:
+    display_name: "Ollama (Self-Hosted Local)"
+    wire_protocol: "openai_compatible"
+    default_base_url: "http://127.0.0.1:11434/v1"
+    self_hosted_only: true
+    supports_vision: true
+    model_chain:
+      - "qwen2.5vl:7b"
+      - "llama3.2-vision"
+      - "qwen2.5:14b"
+
+  openai_compatible:
+    display_name: "Custom OpenAI-Compatible"
+    wire_protocol: "openai_compatible"
+    default_base_url: null
+    self_hosted_only: false
+    supports_vision: true
+    model_chain:
+      - "gpt-4o-mini"
+      - "default"
