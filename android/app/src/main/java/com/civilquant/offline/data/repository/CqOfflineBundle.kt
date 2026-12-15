@@ -30,19 +30,28 @@ data class CqOfflineMixConfig(
     @SerializedName("agg_20mm_ratio") val agg20mmRatio: Double = 0.36,
     @SerializedName("beam_cover_mm") val beamCoverMm: Double = 20.0,
 ) {
-    fun toDomain(): MixConfig = MixConfig(
-        mode = mode,
-        concreteGrade = concreteGrade,
-        steelGrade = steelGrade,
-        wastagePercent = wastagePercent,
-        cementKgPerM3 = cementKgPerM3,
-        bagsPerM3 = bagsPerM3,
-        fineAggFraction = fineAggFraction,
-        fineAggRatio = fineAggRatio,
-        coarseAggRatio = coarseAggRatio,
-        agg20mmRatio = agg20mmRatio,
-        beamCoverMm = beamCoverMm,
+    fun normalized(): CqOfflineMixConfig = copy(
+        mode = safeStr(mode, "nominal_m20"),
+        concreteGrade = safeStr(concreteGrade, "M20"),
+        steelGrade = safeStr(steelGrade, "Fe415"),
     )
+
+    fun toDomain(): MixConfig {
+        val norm = normalized()
+        return MixConfig(
+            mode = norm.mode,
+            concreteGrade = norm.concreteGrade,
+            steelGrade = norm.steelGrade,
+            wastagePercent = norm.wastagePercent,
+            cementKgPerM3 = norm.cementKgPerM3,
+            bagsPerM3 = norm.bagsPerM3,
+            fineAggFraction = norm.fineAggFraction,
+            fineAggRatio = norm.fineAggRatio,
+            coarseAggRatio = norm.coarseAggRatio,
+            agg20mmRatio = norm.agg20mmRatio,
+            beamCoverMm = norm.beamCoverMm,
+        )
+    }
 
     companion object {
         fun fromDomain(mix: MixConfig): CqOfflineMixConfig = CqOfflineMixConfig(
@@ -62,8 +71,8 @@ data class CqOfflineMixConfig(
 }
 
 data class CqOfflineMember(
-    @SerializedName("id") val id: String,
-    @SerializedName("member_type") val memberType: String,
+    @SerializedName("id") val id: String = "",
+    @SerializedName("member_type") val memberType: String = "",
     @SerializedName("subtype") val subtype: String = "",
     @SerializedName("qty") val qty: Double = 1.0,
     @SerializedName("concrete_grade") val concreteGrade: String? = null,
@@ -141,10 +150,18 @@ data class CqOfflineMember(
     @SerializedName("num_landings") val numLandings: Int = 0,
     @SerializedName("boundary_bar_count") val boundaryBarCount: Int = 0,
 ) {
-    fun toDomain(): MemberInput = MemberInput(
-        id = id,
-        memberType = memberType.trim().lowercase(),
-        subtype = subtype,
+    fun normalized(): CqOfflineMember = copy(
+        id = safeStr(id),
+        memberType = safeStr(memberType),
+        subtype = safeStr(subtype),
+    )
+
+    fun toDomain(): MemberInput {
+        val norm = normalized()
+        return MemberInput(
+            id = norm.id,
+            memberType = norm.memberType.trim().lowercase(),
+            subtype = norm.subtype,
         qty = if (qty == qty.toLong().toDouble()) qty.toInt() else qty,
         concreteGrade = concreteGrade,
         steelGrade = steelGrade,
@@ -215,9 +232,10 @@ data class CqOfflineMember(
         boundaryZoneLengthM = boundaryZoneLengthM,
         boundaryBarCount = boundaryBarCount,
         boundaryBarDiaMm = boundaryBarDiaMm,
-        boundaryTieDiaMm = boundaryTieDiaMm,
-        boundaryTieSpacingM = boundaryTieSpacingM,
-    )
+            boundaryTieDiaMm = boundaryTieDiaMm,
+            boundaryTieSpacingM = boundaryTieSpacingM,
+        )
+    }
 
     companion object {
         private fun dimM(raw: Any?): Double =
@@ -406,8 +424,10 @@ data class CqOfflineBbsLineItem(
     @SerializedName("total_length_m") val totalLengthM: Double = 0.0,
     @SerializedName("weight_kg") val weightKg: Double = 0.0,
 ) {
+    fun normalized(): CqOfflineBbsLineItem = copy(mark = safeStr(mark))
+
     fun toDomain(): BbsLineItem =
-        BbsLineItem(mark, diaMm, count, cutLengthM, lapsPerBar, totalLengthM, weightKg)
+        BbsLineItem(safeStr(mark), diaMm, count, cutLengthM, lapsPerBar, totalLengthM, weightKg)
 
     companion object {
         fun fromDomain(line: BbsLineItem): CqOfflineBbsLineItem = CqOfflineBbsLineItem(
@@ -422,6 +442,8 @@ data class CqOfflineBbsLineItem(
     }
 }
 
+typealias CqOfflineBbsLine = CqOfflineBbsLineItem
+
 data class CqOfflineMemberResult(
     @SerializedName("id") val id: String = "",
     @SerializedName("net_wet_m3") val netWetM3: Double = 0.0,
@@ -430,14 +452,23 @@ data class CqOfflineMemberResult(
     @SerializedName("warnings") val warnings: List<String> = emptyList(),
     @SerializedName("bbs_lines") val bbsLines: List<CqOfflineBbsLineItem> = emptyList(),
 ) {
-    fun toDomain(): MemberResult = MemberResult(
-        id = id,
-        netWetM3 = netWetM3,
-        steelKg = steelKg,
-        steelIntensityKgM3 = steelIntensityKgM3,
-        warnings = warnings,
-        bbsLines = bbsLines.map { it.toDomain() },
+    fun normalized(): CqOfflineMemberResult = copy(
+        id = safeStr(id),
+        warnings = safeStringList(warnings),
+        bbsLines = safeList<CqOfflineBbsLineItem>(bbsLines).map { it.normalized() },
     )
+
+    fun toDomain(): MemberResult {
+        val norm = normalized()
+        return MemberResult(
+            id = norm.id,
+            netWetM3 = norm.netWetM3,
+            steelKg = norm.steelKg,
+            steelIntensityKgM3 = norm.steelIntensityKgM3,
+            warnings = norm.warnings,
+            bbsLines = norm.bbsLines.map { it.toDomain() },
+        )
+    }
 
     companion object {
         fun fromDomain(r: MemberResult): CqOfflineMemberResult = CqOfflineMemberResult(
@@ -451,6 +482,8 @@ data class CqOfflineMemberResult(
     }
 }
 
+typealias CqOfflineMemberSummary = CqOfflineMemberResult
+
 data class CqOfflineBoqSummary(
     @SerializedName("materials") val materials: CqOfflineMaterialBreakdown = CqOfflineMaterialBreakdown(),
     @SerializedName("total_net_steel_kg") val totalNetSteelKg: Double = 0.0,
@@ -459,14 +492,24 @@ data class CqOfflineBoqSummary(
     @SerializedName("members") val members: List<CqOfflineMemberResult> = emptyList(),
     @SerializedName("warnings") val warnings: List<String> = emptyList(),
 ) {
-    fun toDomain(): BoqResult = BoqResult(
-        materials = materials.toDomain(),
-        totalNetSteelKg = totalNetSteelKg,
-        totalBindingWireKg = totalBindingWireKg,
-        barSummary = barSummary.map { it.toDomain() },
-        members = members.map { it.toDomain() },
-        warnings = warnings,
+    fun normalized(): CqOfflineBoqSummary = copy(
+        materials = safeObj(materials) { CqOfflineMaterialBreakdown() },
+        barSummary = safeList(barSummary),
+        members = safeList<CqOfflineMemberResult>(members).map { it.normalized() },
+        warnings = safeStringList(warnings),
     )
+
+    fun toDomain(): BoqResult {
+        val norm = normalized()
+        return BoqResult(
+            materials = norm.materials.toDomain(),
+            totalNetSteelKg = norm.totalNetSteelKg,
+            totalBindingWireKg = norm.totalBindingWireKg,
+            barSummary = norm.barSummary.map { it.toDomain() },
+            members = norm.members.map { it.toDomain() },
+            warnings = norm.warnings,
+        )
+    }
 
     companion object {
         fun fromDomain(r: BoqResult): CqOfflineBoqSummary = CqOfflineBoqSummary(
@@ -482,7 +525,7 @@ data class CqOfflineBoqSummary(
 
 data class CqOfflineBundle(
     @SerializedName("schema_version") val schemaVersion: String = CQOFFLINE_SCHEMA_VERSION,
-    @SerializedName("job_id") val jobId: String,
+    @SerializedName("job_id") val jobId: String = "",
     @SerializedName("source_snapshot_sha256") val sourceSnapshotSha256: String = "",
     @SerializedName("requires_web_resignoff") val requiresWebResignoff: Boolean = false,
     @SerializedName("signed_by") val signedBy: String = "",
@@ -491,7 +534,42 @@ data class CqOfflineBundle(
     @SerializedName("mix_config") val mixConfig: CqOfflineMixConfig = CqOfflineMixConfig(),
     @SerializedName("members") val members: List<CqOfflineMember> = emptyList(),
     @SerializedName("boq_summary") val boqSummary: CqOfflineBoqSummary? = null,
-)
+) {
+    fun normalized(): CqOfflineBundle = copy(
+        schemaVersion = safeStr(schemaVersion),
+        jobId = safeStr(jobId),
+        sourceSnapshotSha256 = safeStr(sourceSnapshotSha256),
+        signedBy = safeStr(signedBy),
+        signedAt = safeStr(signedAt),
+        projectMeta = safeMap(projectMeta),
+        mixConfig = safeObj(mixConfig) { CqOfflineMixConfig() }.normalized(),
+        members = safeList<CqOfflineMember>(members).map { it.normalized() },
+        boqSummary = boqSummary?.normalized(),
+    )
+}
+
+private fun safeStr(value: Any?, fallback: String = ""): String =
+    (value as? String) ?: fallback
+
+private inline fun <reified T : Any> safeObj(value: Any?, fallback: () -> T): T =
+    (value as? T) ?: fallback()
+
+private inline fun <reified T : Any> safeList(value: Any?): List<T> =
+    (value as? List<*>)?.filterIsInstance<T>() ?: emptyList()
+
+private fun safeStringList(value: Any?): List<String> {
+    val raw = value as? List<*> ?: return emptyList()
+    return raw.mapNotNull { it as? String }
+}
+
+private fun safeMap(value: Any?): Map<String, Any?> {
+    val raw = value as? Map<*, *> ?: return emptyMap()
+    return buildMap {
+        for ((k, v) in raw) {
+            if (k != null) put(k.toString(), v)
+        }
+    }
+}
 
 /** Snake_case Gson codec matching `backend/app/exporter.py` `.cqoffline.json` 1:1. */
 object CqOfflineCodec {
@@ -503,12 +581,13 @@ object CqOfflineCodec {
     fun decode(json: String): CqOfflineBundle {
         val trimmed = json.trim()
         require(trimmed.isNotEmpty()) { "Empty .cqoffline.json payload." }
-        val bundle = try {
+        val parsed = try {
             gson.fromJson(trimmed, CqOfflineBundle::class.java)
         } catch (exc: JsonSyntaxException) {
             throw IllegalArgumentException("Malformed .cqoffline.json: ${exc.message}", exc)
         } ?: throw IllegalArgumentException("Malformed .cqoffline.json: null object.")
 
+        val bundle = parsed.normalized()
         require(bundle.schemaVersion.isNotBlank()) { "Missing schema_version in .cqoffline.json." }
         require(bundle.jobId.isNotBlank()) { "Missing job_id in .cqoffline.json." }
         return bundle
@@ -519,19 +598,23 @@ object CqOfflineCodec {
 
     fun decodeMixConfig(json: String?): MixConfig {
         if (json.isNullOrBlank() || json.trim() == "{}") return MixConfig()
-        return gson.fromJson(json, CqOfflineMixConfig::class.java)?.toDomain() ?: MixConfig()
+        val parsed = gson.fromJson(json, CqOfflineMixConfig::class.java) ?: return MixConfig()
+        return parsed.normalized().toDomain()
     }
 
     fun encodeMember(member: MemberInput): String =
         gson.toJson(CqOfflineMember.fromDomain(member))
 
-    fun decodeMember(json: String): MemberInput =
-        gson.fromJson(json, CqOfflineMember::class.java).toDomain()
+    fun decodeMember(json: String): MemberInput {
+        val parsed = gson.fromJson(json, CqOfflineMember::class.java)
+            ?: throw IllegalArgumentException("Malformed member JSON.")
+        return parsed.normalized().toDomain()
+    }
 
     fun encodeProjectMeta(meta: Map<String, Any?>): String = gson.toJson(meta)
 
     fun decodeProjectMeta(json: String?): Map<String, Any?> {
         if (json.isNullOrBlank()) return emptyMap()
-        return gson.fromJson<Map<String, Any?>>(json, mapType) ?: emptyMap()
+        return safeMap(gson.fromJson<Map<String, Any?>>(json, mapType))
     }
 }

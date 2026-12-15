@@ -391,4 +391,125 @@ class CqOfflineRepositoryAndSyncTest {
         assertEquals(2, history.size)
         assertEquals(setOf("pull", "push"), history.map { it.direction }.toSet())
     }
+
+    @Test
+    fun partialAndExplicitNullCqOfflineJsonPreservesKotlinDefaultsWithoutNpe() {
+        val partialJson = """
+            {
+              "schema_version": "1.0",
+              "job_id": "job-partial",
+              "source_snapshot_sha256": null,
+              "signed_by": null,
+              "signed_at": null,
+              "project_meta": null,
+              "mix_config": {
+                "concrete_grade": "M25"
+              },
+              "members": [
+                {
+                  "id": "F1",
+                  "member_type": "FOOTING",
+                  "subtype": null,
+                  "length_m": 1.5,
+                  "breadth_m": 1.5,
+                  "edge_depth_m": 0.4
+                },
+                {
+                  "id": "S1",
+                  "member_type": "SLAB",
+                  "lx_m": 4.0,
+                  "ly_m": 5.0,
+                  "thickness_m": 0.15
+                },
+                {
+                  "id": "B1",
+                  "member_type": "BEAM",
+                  "width_m": 0.3,
+                  "depth_m": 0.45,
+                  "length_m": 5.0
+                }
+              ],
+              "boq_summary": {
+                "materials": null,
+                "total_net_steel_kg": 120.5,
+                "bar_summary": null,
+                "members": null,
+                "warnings": null
+              }
+            }
+        """.trimIndent()
+
+        val decoded = CqOfflineCodec.decode(partialJson)
+        assertEquals("job-partial", decoded.jobId)
+        assertEquals("", decoded.sourceSnapshotSha256)
+        assertEquals("", decoded.signedBy)
+        assertEquals("", decoded.signedAt)
+        assertEquals(emptyMap<String, Any?>(), decoded.projectMeta)
+        assertEquals("nominal_m20", decoded.mixConfig.mode)
+        assertEquals("M25", decoded.mixConfig.concreteGrade)
+        assertEquals(20.0, decoded.mixConfig.beamCoverMm, 1e-6)
+
+        val footing = decoded.members[0]
+        assertEquals("", footing.subtype)
+        assertEquals(1.0, footing.qty, 1e-6)
+        assertEquals(0.3, footing.starterFootHookM, 1e-6)
+
+        val slab = decoded.members[1]
+        assertEquals(12, slab.chairDiaMm)
+        assertEquals(1.0, slab.chairRatePerM2, 1e-6)
+        assertEquals(1.0, slab.qty, 1e-6)
+
+        val beam = decoded.members[2]
+        assertEquals(2, beam.stirrupLegs)
+        assertEquals(1.0, beam.qty, 1e-6)
+
+        val boq = decoded.boqSummary
+        assertNotNull(boq)
+        assertEquals(emptyList<CqOfflineBarSummary>(), boq!!.barSummary)
+        assertEquals(emptyList<CqOfflineMemberResult>(), boq.members)
+        assertEquals(emptyList<String>(), boq.warnings)
+    }
+
+    @Test
+    fun pullProjectFromGcsHandlesMalformedJsonAndJobIdMismatchWithoutCrashing() = runTest {
+        val malformedStore = InMemoryProjectStore()
+        val malformedRepo = ProjectRepository(
+            store = malformedStore,
+            gcsSyncManager = GcsSyncManager(
+                RecordingTransport { _, _, _, _ ->
+                    HttpResponse(200, bodyBytes = "{not-valid-json".toByteArray(Charsets.UTF_8))
+                },
+            ),
+            clockMs = { 1_700_000_000_001L },
+        )
+        malformedRepo.saveGcsConfig("cq-sync-bucket", "site-a")
+        val malformedRes = malformedRepo.pullProjectFromGcs(jobId = "job-expected", accessToken = "test-token")
+        assertFalse(malformedRes.success)
+        assertTrue(malformedRes.message.isNotBlank())
+        val malformedHistory = malformedRepo.getSyncHistory("job-expected")
+        assertEquals(1, malformedHistory.size)
+        assertEquals("error", malformedHistory[0].status)
+        assertEquals("pull", malformedHistory[0].direction)
+
+        val mismatchStore = InMemoryProjectStore()
+        val wrongBundleJson = buildSignedBundleJson(jobId = "job-other")
+        val mismatchRepo = ProjectRepository(
+            store = mismatchStore,
+            gcsSyncManager = GcsSyncManager(
+                RecordingTransport { _, _, _, _ ->
+                    HttpResponse(200, bodyBytes = wrongBundleJson.toByteArray(Charsets.UTF_8))
+                },
+            ),
+            clockMs = { 1_700_000_000_002L },
+        )
+        mismatchRepo.saveGcsConfig("cq-sync-bucket", "site-a")
+        val mismatchRes = mismatchRepo.pullProjectFromGcs(jobId = "job-expected", accessToken = "test-token")
+        assertFalse(mismatchRes.success)
+        assertTrue(mismatchRes.message.contains("job-other"))
+        assertEquals(null, mismatchRepo.getProject("job-expected"))
+        assertEquals(null, mismatchRepo.getProject("job-other"))
+        val mismatchHistory = mismatchRepo.getSyncHistory("job-expected")
+        assertEquals(1, mismatchHistory.size)
+        assertEquals("error", mismatchHistory[0].status)
+    }
 }

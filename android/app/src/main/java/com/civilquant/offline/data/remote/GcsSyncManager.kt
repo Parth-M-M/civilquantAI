@@ -41,7 +41,13 @@ interface HttpTransport {
     ): HttpResponse
 }
 
-/** Standard library HttpURLConnection / HttpsURLConnection transport with timeouts and safe error reading. */
+/**
+ * Standard library HttpURLConnection / HttpsURLConnection transport with timeouts and safe error reading.
+ *
+ * Android's OkHttp-backed `HttpURLConnection` supports `PATCH` natively; when executed on desktop OpenJDK
+ * (where `setRequestMethod("PATCH")` throws `ProtocolException`), this transport falls back to
+ * `POST` with `X-HTTP-Method-Override: PATCH`.
+ */
 class UrlConnectionHttpTransport(
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 30_000,

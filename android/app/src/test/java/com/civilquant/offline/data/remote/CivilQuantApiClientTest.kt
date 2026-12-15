@@ -315,4 +315,85 @@ class CivilQuantApiClientTest {
             assertEquals("Error message $code", ex.detail)
         }
     }
+
+    @Test
+    fun authExtraEndpointsPageImageHeaderInjectionValidationAndLogoutCleanup() = runTest {
+        val samplePagePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A)
+        val transport = MockTransport { method, url, headers, body ->
+            when {
+                url.endsWith("/api/auth/verify-email") && method == "POST" -> {
+                    assertTrue(body?.toString(Charsets.UTF_8)?.contains("tok-email") == true)
+                    HttpResponse(
+                        200,
+                        bodyBytes = """{"verified":true,"user":{"id":"u1","email":"eng@example.com","email_verified":true,"has_google_link":false}}""".toByteArray(),
+                    )
+                }
+                url.endsWith("/api/auth/forgot-password") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"ok":true,"message":"Reset token generated.","reset_token":"reset-1"}""".toByteArray(),
+                )
+                url.endsWith("/api/auth/reset-password") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"ok":true,"user":{"id":"u1","email":"eng@example.com","email_verified":true,"has_google_link":false}}""".toByteArray(),
+                )
+                url.endsWith("/api/auth/google") && method == "POST" -> HttpResponse(
+                    200,
+                    headers = mapOf(
+                        "Set-Cookie" to listOf(
+                            "cq_access_token=google-jwt; Path=/; HttpOnly",
+                            "cq_csrf_token=google-csrf; Path=/",
+                        ),
+                    ),
+                    bodyBytes = """{"user":{"id":"u1","email":"eng@example.com","email_verified":true,"has_google_link":true},"csrf_token":"google-csrf"}""".toByteArray(),
+                )
+                url.contains("/api/jobs/job-1/pages/image") && method == "GET" -> {
+                    assertTrue(url.contains("source_file=plan%201.pdf"))
+                    assertTrue(url.contains("page_number=2"))
+                    assertTrue(headers["Cookie"]?.contains("cq_access_token=google-jwt") == true)
+                    HttpResponse(200, bodyBytes = samplePagePng)
+                }
+                url.endsWith("/api/auth/logout") && method == "POST" -> HttpResponse(
+                    401,
+                    bodyBytes = """{"detail":"Token expired"}""".toByteArray(),
+                )
+                else -> HttpResponse(404, bodyBytes = """{"detail":"Unexpected $method $url"}""".toByteArray())
+            }
+        }
+
+        val client = CivilQuantApiClient("https://api.civilquant.example", transport)
+
+        val verified = client.verifyEmail("tok-email")
+        assertTrue(verified.verified)
+        assertTrue(verified.user.emailVerified)
+
+        val forgot = client.forgotPassword("eng@example.com")
+        assertTrue(forgot.ok)
+        assertEquals("reset-1", forgot.resetToken)
+
+        val reset = client.resetPassword("reset-1", "NewStrongPass!99")
+        assertTrue(reset.ok)
+
+        val google = client.loginWithGoogle("google-id-token")
+        assertTrue(google.user.hasGoogleLink)
+        assertEquals("google-jwt", client.currentSession().accessToken)
+        assertEquals("google-csrf", client.currentSession().csrfToken)
+
+        val pageBytes = client.fetchPageImageBytes("job-1", sourceFile = "plan 1.pdf", pageNumber = 2)
+        assertArrayEquals(samplePagePng, pageBytes)
+
+        // Header-injection filenames containing ", \r, or \n must be rejected pre-flight
+        for (badName in listOf("""bad"name.dxf""", "bad\rname.dxf", "bad\nname.dxf")) {
+            val ex = assertThrows(ApiException::class.java) {
+                kotlinx.coroutines.runBlocking {
+                    client.uploadJob(listOf(UploadFilePart(badName, "application/dxf", byteArrayOf(1))))
+                }
+            }
+            assertEquals(400, ex.statusCode)
+        }
+
+        // logout() receiving 401 must still clear local session in finally
+        client.logout()
+        assertNull(client.currentSession().accessToken)
+        assertNull(client.currentSession().csrfToken)
+    }
 }

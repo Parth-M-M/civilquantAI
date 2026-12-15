@@ -61,6 +61,22 @@ data class AuthResponse(
     @SerializedName("token_usage") val tokenUsage: Map<String, Any?>? = null,
 )
 
+data class VerifyEmailResponse(
+    @SerializedName("verified") val verified: Boolean = false,
+    @SerializedName("user") val user: ApiUser = ApiUser(),
+)
+
+data class ForgotPasswordResponse(
+    @SerializedName("ok") val ok: Boolean = false,
+    @SerializedName("message") val message: String = "",
+    @SerializedName("reset_token") val resetToken: String? = null,
+)
+
+data class ResetPasswordResponse(
+    @SerializedName("ok") val ok: Boolean = false,
+    @SerializedName("user") val user: ApiUser = ApiUser(),
+)
+
 data class VaultSlotDto(
     @SerializedName("id") val id: String = "",
     @SerializedName("user_id") val userId: String = "",
@@ -316,9 +332,54 @@ class CivilQuantApiClient(
         return resp
     }
 
+    suspend fun verifyEmail(token: String): VerifyEmailResponse =
+        requestJson(
+            method = "POST",
+            path = "/api/auth/verify-email",
+            body = mapOf("token" to token),
+            clazz = VerifyEmailResponse::class.java,
+        )
+
+    suspend fun forgotPassword(email: String): ForgotPasswordResponse =
+        requestJson(
+            method = "POST",
+            path = "/api/auth/forgot-password",
+            body = mapOf("email" to email),
+            clazz = ForgotPasswordResponse::class.java,
+        )
+
+    suspend fun resetPassword(token: String, newPassword: String): ResetPasswordResponse =
+        requestJson(
+            method = "POST",
+            path = "/api/auth/reset-password",
+            body = mapOf("token" to token, "new_password" to newPassword),
+            clazz = ResetPasswordResponse::class.java,
+        )
+
+    suspend fun loginWithGoogle(idToken: String): AuthResponse {
+        val resp = requestJson(
+            method = "POST",
+            path = "/api/auth/google",
+            body = mapOf("id_token" to idToken),
+            clazz = AuthResponse::class.java,
+        )
+        synchronized(this) {
+            currentUser = resp.user
+            if (!resp.csrfToken.isNullOrBlank()) {
+                csrfToken = resp.csrfToken
+            }
+        }
+        return resp
+    }
+
     suspend fun logout() {
-        requestJsonMap("POST", "/api/auth/logout", emptyMap<String, Any?>())
-        clearSession()
+        try {
+            requestJsonMap("POST", "/api/auth/logout", emptyMap<String, Any?>())
+        } catch (exc: ApiException) {
+            if (exc.statusCode != 401) throw exc
+        } finally {
+            clearSession()
+        }
     }
 
     suspend fun me(): AuthResponse {
@@ -334,8 +395,11 @@ class CivilQuantApiClient(
 
     suspend fun deleteAccount(): Boolean {
         val res = requestJsonMap("DELETE", "/api/auth/account", null)
-        clearSession()
-        return res["deleted"] == true || res["ok"] == true
+        val deleted = res["deleted"] == true || res["ok"] == true
+        if (deleted) {
+            clearSession()
+        }
+        return deleted
     }
 
     // ------------------------------------------------------------------
@@ -472,6 +536,25 @@ class CivilQuantApiClient(
         contentType = null,
         bodyBytes = null,
     ).bodyBytes
+
+    suspend fun fetchPageImageBytes(
+        jobId: String,
+        sourceFile: String? = null,
+        pageNumber: Int = 1,
+    ): ByteArray {
+        val query = buildString {
+            append("page_number=").append(pageNumber)
+            if (!sourceFile.isNullOrBlank()) {
+                append("&source_file=").append(encodePathSegment(sourceFile))
+            }
+        }
+        return executeRequest(
+            method = "GET",
+            path = "/api/jobs/${encodePathSegment(jobId)}/pages/image?$query",
+            contentType = null,
+            bodyBytes = null,
+        ).bodyBytes
+    }
 
     suspend fun getJobRows(jobId: String): JobRowsResponse =
         requestJson("GET", "/api/jobs/${encodePathSegment(jobId)}/rows", null, JobRowsResponse::class.java)
@@ -730,6 +813,9 @@ class CivilQuantApiClient(
             trimmed.contains("..") ||
             trimmed.contains('/') ||
             trimmed.contains('\\') ||
+            trimmed.contains('"') ||
+            trimmed.contains('\r') ||
+            trimmed.contains('\n') ||
             trimmed.contains('\u0000')
         ) {
             throw ApiException(400, "Unsafe upload filename: '$rawName'", "PATH_TRAVERSAL")

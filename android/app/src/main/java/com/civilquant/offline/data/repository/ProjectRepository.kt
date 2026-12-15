@@ -475,24 +475,46 @@ class ProjectRepository(
     suspend fun pullProjectFromGcs(jobId: String, accessToken: String): GcsSyncResult {
         val cfgEntity = store.getGcsSyncConfig()
             ?: return GcsSyncResult(success = false, message = "GCS sync is not configured.")
-        val result = gcsSyncManager.pullBundle(
+        val rawResult = gcsSyncManager.pullBundle(
             config = GcsSyncConfig(cfgEntity.bucketName, cfgEntity.prefix, accessToken),
             jobId = jobId,
         )
-        if (result.success && !result.bundleJson.isNullOrBlank()) {
-            importCqOfflineBundle(result.bundleJson)
+        var finalResult = rawResult
+        if (rawResult.success) {
+            val rawJson = rawResult.bundleJson
+            if (rawJson.isNullOrBlank()) {
+                finalResult = rawResult.copy(
+                    success = false,
+                    bundleJson = null,
+                    message = "Downloaded .cqoffline.json is empty.",
+                )
+            } else {
+                try {
+                    val bundle = CqOfflineCodec.decode(rawJson)
+                    require(bundle.jobId.trim() == jobId.trim()) {
+                        "Bundle job_id '${bundle.jobId}' does not match target job '$jobId'."
+                    }
+                    importCqOfflineBundle(bundle)
+                } catch (exc: Exception) {
+                    finalResult = rawResult.copy(
+                        success = false,
+                        bundleJson = null,
+                        message = exc.message ?: "Failed to import pulled .cqoffline.json bundle.",
+                    )
+                }
+            }
         }
         store.insertSyncHistory(
             SyncHistoryEntity(
                 projectId = jobId,
                 direction = "pull",
-                objectUri = result.objectUri,
-                status = if (result.success) "ok" else "error",
-                message = result.message,
+                objectUri = finalResult.objectUri,
+                status = if (finalResult.success) "ok" else "error",
+                message = finalResult.message,
                 syncedAtEpochMs = clockMs(),
             ),
         )
-        return result
+        return finalResult
     }
 
     suspend fun pushProjectToGcs(projectId: String, accessToken: String): GcsSyncResult {
