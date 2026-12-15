@@ -229,14 +229,13 @@ class AndroidPdfDocumentBackend : PdfCanvasBackend {
             cursor.canvas.drawLine(MARGIN_LEFT, cursor.y, MARGIN_RIGHT, cursor.y, dividerPaint)
             cursor.y += 12f
 
-            for (member in model.memberRows) {
-                cursor.ensureSpace(16f, mutedPaint, dividerPaint)
-                cursor.canvas.drawText(fitText(member.id, 28), MARGIN_LEFT, cursor.y, monoPaint)
-                cursor.canvas.drawText(fmt4(member.netWetM3), 210f, cursor.y, monoPaint)
-                cursor.canvas.drawText(fmt2(member.steelKg), 330f, cursor.y, monoPaint)
-                cursor.canvas.drawText(fmt2(member.steelIntensityKgM3), 435f, cursor.y, monoPaint)
-                cursor.y += 13f
-            }
+            renderMemberRows(
+                memberRows = model.memberRows,
+                ensureSpace = { needed -> cursor.ensureSpace(needed, mutedPaint, dividerPaint) },
+                drawMono = { text, x -> cursor.canvas.drawText(text, x, cursor.y, monoPaint) },
+                drawMuted = { text, x -> cursor.canvas.drawText(text, x, cursor.y, mutedPaint) },
+                advanceY = { dy -> cursor.y += dy },
+            )
             cursor.y += 10f
 
             // Section 4: Warnings & Audit Notes
@@ -269,6 +268,28 @@ class AndroidPdfDocumentBackend : PdfCanvasBackend {
         const val MARGIN_RIGHT: Float = 559f
         const val MARGIN_TOP: Float = 42f
         const val MAX_Y: Float = 800f
+
+        internal fun renderMemberRows(
+            memberRows: List<MemberResult>,
+            ensureSpace: (Float) -> Unit,
+            drawMono: (text: String, x: Float) -> Unit,
+            drawMuted: (text: String, x: Float) -> Unit,
+            advanceY: (Float) -> Unit,
+        ) {
+            if (memberRows.isEmpty()) {
+                drawMuted("No members recorded.", MARGIN_LEFT)
+                advanceY(14f)
+            } else {
+                for (member in memberRows) {
+                    ensureSpace(16f)
+                    drawMono(fitText(member.id, 28), MARGIN_LEFT)
+                    drawMono(fmt4(member.netWetM3), 210f)
+                    drawMono(fmt2(member.steelKg), 330f)
+                    drawMono(fmt2(member.steelIntensityKgM3), 435f)
+                    advanceY(13f)
+                }
+            }
+        }
 
         private fun fitText(text: String, maxChars: Int): String =
             if (text.length <= maxChars) text else text.take(maxChars - 1) + "…"

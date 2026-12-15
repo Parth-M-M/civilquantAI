@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.civilquant.offline.domain.BoqUiState
+
+internal const val GCS_AUTH_MODE_SERVICE_ACCOUNT = "service_account"
+internal const val GCS_AUTH_MODE_OAUTH_REFRESH = "oauth_refresh"
 
 private val BYOK_PROVIDERS = listOf(
     "gemini",
@@ -106,12 +110,26 @@ fun SettingsScreen(
 
     // BYOK Vault form
     var editingSlotId by remember { mutableStateOf<String?>(null) }
+    var pendingKeySave by remember { mutableStateOf(false) }
     var selectedProvider by remember { mutableStateOf("gemini") }
     var apiKeyInput by remember { mutableStateOf("") }
     var priorityInput by remember { mutableStateOf("1") }
     var modelChainInput by remember { mutableStateOf("gemini-2.5-flash") }
     var providerBaseUrl by remember { mutableStateOf("") }
     var slotActive by remember { mutableStateOf(true) }
+
+    LaunchedEffect(uiState.isBusy, uiState.errorMessage, uiState.apiKeys) {
+        if (pendingKeySave && !uiState.isBusy) {
+            pendingKeySave = false
+            if (uiState.errorMessage == null) {
+                editingSlotId = null
+                apiKeyInput = ""
+            }
+        }
+        if (editingSlotId != null && uiState.apiKeys.none { it.id == editingSlotId }) {
+            editingSlotId = null
+        }
+    }
 
     // Remote GCS form
     var gcsBucket by remember(uiState.remoteGcsConfig?.bucketName) {
@@ -121,7 +139,7 @@ fun SettingsScreen(
         mutableStateOf(uiState.remoteGcsConfig?.prefix ?: uiState.gcsConfig?.prefix.orEmpty())
     }
     var gcsAuthMode by remember(uiState.remoteGcsConfig?.authMode) {
-        mutableStateOf(uiState.remoteGcsConfig?.authMode ?: "service_account")
+        mutableStateOf(uiState.remoteGcsConfig?.authMode ?: GCS_AUTH_MODE_SERVICE_ACCOUNT)
     }
     var gcsCredInput by remember { mutableStateOf("") }
 
@@ -495,6 +513,7 @@ fun SettingsScreen(
                     Button(
                         onClick = {
                             val models = modelChainInput.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            pendingKeySave = true
                             onSaveApiKey(
                                 selectedProvider,
                                 apiKeyInput.trim().ifBlank { null },
@@ -504,10 +523,8 @@ fun SettingsScreen(
                                 providerBaseUrl.trim().ifBlank { null },
                                 slotActive,
                             )
-                            apiKeyInput = ""
-                            editingSlotId = null
                         },
-                        enabled = !uiState.isBusy && (editingSlotId != null || apiKeyInput.isNotBlank() || selectedProvider == "ollama"),
+                        enabled = !uiState.isBusy && (editingSlotId != null || apiKeyInput.isNotBlank()),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(if (editingSlotId != null) "Update BYOK Key Slot" else "Save BYOK Key Slot")
@@ -570,13 +587,13 @@ fun SettingsScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = gcsAuthMode == "service_account",
-                            onClick = { gcsAuthMode = "service_account" },
+                            selected = gcsAuthMode == GCS_AUTH_MODE_SERVICE_ACCOUNT,
+                            onClick = { gcsAuthMode = GCS_AUTH_MODE_SERVICE_ACCOUNT },
                             label = { Text("Service Account JSON") },
                         )
                         FilterChip(
-                            selected = gcsAuthMode == "oauth_refresh_token",
-                            onClick = { gcsAuthMode = "oauth_refresh_token" },
+                            selected = gcsAuthMode == GCS_AUTH_MODE_OAUTH_REFRESH,
+                            onClick = { gcsAuthMode = GCS_AUTH_MODE_OAUTH_REFRESH },
                             label = { Text("OAuth Refresh Token") },
                         )
                     }
@@ -585,7 +602,7 @@ fun SettingsScreen(
                         onValueChange = { gcsCredInput = it },
                         label = {
                             Text(
-                                if (gcsAuthMode == "service_account") "Service Account JSON (never hardcoded)"
+                                if (gcsAuthMode == GCS_AUTH_MODE_SERVICE_ACCOUNT) "Service Account JSON (never hardcoded)"
                                 else "OAuth Refresh Token",
                             )
                         },
@@ -601,8 +618,8 @@ fun SettingsScreen(
                                     gcsBucket.trim(),
                                     gcsPrefix.trim(),
                                     gcsAuthMode,
-                                    if (gcsAuthMode == "service_account") cred else null,
-                                    if (gcsAuthMode == "oauth_refresh_token") cred else null,
+                                    if (gcsAuthMode == GCS_AUTH_MODE_SERVICE_ACCOUNT) cred else null,
+                                    if (gcsAuthMode == GCS_AUTH_MODE_OAUTH_REFRESH) cred else null,
                                 )
                                 gcsCredInput = ""
                             },

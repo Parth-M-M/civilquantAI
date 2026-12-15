@@ -54,6 +54,7 @@ import com.civilquant.offline.domain.AppMode
 import com.civilquant.offline.domain.BoqUiState
 import com.civilquant.offline.domain.MixConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -112,22 +113,28 @@ fun ResultsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val tempFile = File(context.cacheDir, "civilquant_offline_export.pdf")
-            val res = onExportOfflinePdf(tempFile)
-            res.onSuccess { file ->
-                val writeRes = withContext(Dispatchers.IO) {
-                    val bytes = file.readBytes()
-                    writeBytesToUriInternal(context, uri, bytes)
-                }
-                writeRes.onSuccess {
-                    isLocalError = false
-                    localMessage = "Saved A4 BOQ PDF."
+            try {
+                val res = onExportOfflinePdf(tempFile)
+                res.onSuccess { file ->
+                    val writeRes = withContext(Dispatchers.IO) {
+                        val bytes = file.readBytes()
+                        writeBytesToUriInternal(context, uri, bytes)
+                    }
+                    writeRes.onSuccess {
+                        isLocalError = false
+                        localMessage = "Saved A4 BOQ PDF."
+                    }.onFailure { err ->
+                        isLocalError = true
+                        localMessage = err.message ?: "Failed to write A4 BOQ PDF."
+                    }
                 }.onFailure { err ->
                     isLocalError = true
-                    localMessage = err.message ?: "Failed to write A4 BOQ PDF."
+                    localMessage = err.message ?: "PDF export failed."
                 }
-            }.onFailure { err ->
-                isLocalError = true
-                localMessage = err.message ?: "PDF export failed."
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    tempFile.delete()
+                }
             }
         }
     }

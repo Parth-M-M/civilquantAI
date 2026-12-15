@@ -179,7 +179,7 @@ private fun OnlineStage3Inspector(
     val rows = uiState.remoteRows
     val selectedRow = rows.firstOrNull { it.rowId == uiState.selectedRowId } ?: rows.firstOrNull()
 
-    var showFullPage by remember { mutableStateOf(false) }
+    var showFullPage by remember(activeJob.job.id) { mutableStateOf(false) }
     var serverZoomPct by remember { mutableFloatStateOf(100f) }
     var showAddRowDialog by remember { mutableStateOf(false) }
     var showSplitDialog by remember { mutableStateOf(false) }

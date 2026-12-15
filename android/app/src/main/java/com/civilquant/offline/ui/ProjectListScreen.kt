@@ -72,16 +72,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val SHEET_ROLES = listOf(
+internal val SHEET_ROLES = listOf(
     "UNKNOWN",
     "FRAMING_PLAN",
-    "BEAM_SCHEDULE",
-    "COLUMN_SCHEDULE",
-    "SLAB_SCHEDULE",
-    "FOOTING_SCHEDULE",
+    "SCHEDULE",
+    "FOUNDATION_PLAN",
     "STAIRCASE_DETAIL",
-    "SHEAR_WALL_DETAIL",
-    "GENERAL_NOTES",
+    "MIXED",
 )
 
 private val ALLOWED_BLUEPRINT_EXTS = setOf(

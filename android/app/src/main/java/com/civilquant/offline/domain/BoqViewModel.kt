@@ -22,6 +22,7 @@ import com.civilquant.offline.data.repository.ProjectRepository
 import com.civilquant.offline.export.BoqPdfExporter
 import com.civilquant.offline.export.BoqPdfReportModel
 import com.civilquant.offline.export.OfflineProjectRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AppMode {
     OFFLINE,
@@ -160,6 +162,8 @@ class BoqViewModel(
     private val pdfExporter: BoqPdfExporter = BoqPdfExporter(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
+
+    private val activeBusyCount = AtomicInteger(0)
 
     private val _uiState = MutableStateFlow(
         BoqUiState(
@@ -358,6 +362,7 @@ class BoqViewModel(
             return failPdf(reason)
         }
 
+        beginBusy(clearError = true)
         return try {
             val model = pdfExporter.buildReportModel(active, calc)
             val written = withContext(ioDispatcher) { pdfExporter.exportToFile(model, outputFile) }
@@ -369,10 +374,14 @@ class BoqViewModel(
                 )
             }
             Result.success(written)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (exc: Exception) {
             val msg = exc.message ?: "Failed to write PDF file."
             _uiState.update { it.copy(errorMessage = msg) }
             Result.failure(exc)
+        } finally {
+            endBusy()
         }
     }
 
@@ -400,7 +409,12 @@ class BoqViewModel(
                 )
             }
         } else {
-            val history = withContext(ioDispatcher) { repository.getSyncHistory(jobId.trim()) }
+            val activeId = _uiState.value.activeProject?.projectId
+            val history = if (activeId != null) {
+                withContext(ioDispatcher) { repository.getSyncHistory(activeId) }
+            } else {
+                emptyList()
+            }
             _uiState.update {
                 it.copy(
                     gcsConfig = savedCfg,
@@ -514,8 +528,12 @@ class BoqViewModel(
     }
 
     fun logout(): Job = launchAction {
-        withContext(ioDispatcher) { apiClient.logout() }
-        clearOnlineSessionState("Signed out.")
+        try {
+            withContext(ioDispatcher) { apiClient.logout() }
+        } finally {
+            apiClient.clearSession()
+            clearOnlineSessionState("Signed out.")
+        }
     }
 
     fun refreshMe(): Job = launchAction {
@@ -705,6 +723,7 @@ class BoqViewModel(
                 selectedRowId = detail.rows.firstOrNull()?.rowId,
                 selectedCropPngBytes = null,
                 selectedPagePngBytes = null,
+                remoteCalcResult = null,
                 remoteAdvisoryMd = detail.advisoryMarkdown,
                 stage4CBlockedReason = detail.signoff?.takeIf { s -> !s.isValid }?.invalidatedReason,
                 statusMessage = "Opened job ${detail.job.id}.",
@@ -715,26 +734,48 @@ class BoqViewModel(
     fun resumeRemoteJob(jobId: String): Job = launchAction {
         val resumed = withContext(ioDispatcher) { apiClient.resumeJob(jobId) }
         _uiState.update { state ->
-            val updatedActive = state.activeRemoteJob?.let { detail ->
-                if (detail.job.id == resumed.jobId) {
-                    detail.copy(
-                        job = detail.job.copy(
-                            status = resumed.status,
-                            activeStage = resumed.activeStage,
-                            verifierStatus = resumed.verifierStatus,
-                        ),
-                        rows = resumed.rows,
-                        pages = resumed.pages,
-                        isCodeWarnings = resumed.isCodeWarnings,
-                    )
-                } else {
-                    detail
-                }
+            val currentActive = state.activeRemoteJob
+            val updatedActive = if (currentActive != null && currentActive.job.id == resumed.jobId) {
+                currentActive.copy(
+                    job = currentActive.job.copy(
+                        status = resumed.status,
+                        activeStage = resumed.activeStage,
+                        verifierStatus = resumed.verifierStatus,
+                    ),
+                    rows = resumed.rows,
+                    pages = resumed.pages,
+                    isCodeWarnings = resumed.isCodeWarnings,
+                    stage5Unlocked = false,
+                    signoff = currentActive.signoff?.copy(
+                        isValid = false,
+                        invalidatedReason = "STAGE3_EDITED",
+                    ),
+                    boqSummary = null,
+                    advisoryMarkdown = null,
+                )
+            } else {
+                JobDetailResponse(
+                    job = JobSummaryDto(
+                        id = resumed.jobId,
+                        status = resumed.status,
+                        activeStage = resumed.activeStage,
+                        verifierStatus = resumed.verifierStatus,
+                    ),
+                    rows = resumed.rows,
+                    pages = resumed.pages,
+                    isCodeWarnings = resumed.isCodeWarnings,
+                    stage5Unlocked = false,
+                )
             }
             state.copy(
                 activeRemoteJob = updatedActive,
                 remoteRows = resumed.rows,
                 selectedRowId = resumed.rows.firstOrNull()?.rowId,
+                selectedCropPngBytes = null,
+                selectedPagePngBytes = null,
+                remoteCalcResult = null,
+                remoteAdvisoryMd = null,
+                stage4CBlockedReason = null,
                 statusMessage = "Resumed job ${resumed.jobId} (${resumed.status}).",
             )
         }
@@ -764,14 +805,22 @@ class BoqViewModel(
     // Online Web Parity — Stage 3 Inspector & Row Actions
     // ------------------------------------------------------------------
     fun selectRemoteRow(rowId: String): Job = launchAction {
-        _uiState.update { it.copy(selectedRowId = rowId) }
+        _uiState.update { it.copy(selectedRowId = rowId, selectedCropPngBytes = null) }
         val jobId = _uiState.value.activeRemoteJob?.job?.id ?: return@launchAction
         try {
             val bytes = withContext(ioDispatcher) { apiClient.getRowCropPng(jobId, rowId) }
-            _uiState.update { it.copy(selectedCropPngBytes = bytes) }
+            _uiState.update { state ->
+                if (state.selectedRowId == rowId && state.activeRemoteJob?.job?.id == jobId) {
+                    state.copy(selectedCropPngBytes = bytes)
+                } else {
+                    state
+                }
+            }
         } catch (exc: ApiException) {
             if (exc.statusCode == 404) {
-                _uiState.update { it.copy(selectedCropPngBytes = null) }
+                _uiState.update { state ->
+                    if (state.selectedRowId == rowId) state.copy(selectedCropPngBytes = null) else state
+                }
             } else {
                 throw exc
             }
@@ -957,19 +1006,22 @@ class BoqViewModel(
     suspend fun downloadRemoteExport(artifact: String): Result<ByteArray> {
         val jobId = _uiState.value.activeRemoteJob?.job?.id
             ?: return Result.failure(IllegalStateException("No active remote job selected."))
-        _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        beginBusy(clearError = true)
         return try {
             val bytes = withContext(ioDispatcher) { apiClient.exportArtifact(jobId, artifact) }
             _uiState.update {
                 it.copy(
-                    isBusy = false,
                     statusMessage = "Downloaded $artifact (${bytes.size} bytes).",
                 )
             }
             Result.success(bytes)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (exc: Throwable) {
             handleException(exc)
             Result.failure(exc)
+        } finally {
+            endBusy()
         }
     }
 
@@ -990,15 +1042,32 @@ class BoqViewModel(
     // ------------------------------------------------------------------
     // Internal Helpers
     // ------------------------------------------------------------------
+    private fun beginBusy(clearError: Boolean = true) {
+        val count = activeBusyCount.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                isBusy = count > 0,
+                errorMessage = if (clearError) null else it.errorMessage,
+            )
+        }
+    }
+
+    private fun endBusy() {
+        val count = activeBusyCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        _uiState.update { it.copy(isBusy = count > 0) }
+    }
+
     private fun launchAction(block: suspend () -> Unit): Job =
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            beginBusy(clearError = true)
             try {
                 block()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (exc: Throwable) {
                 handleException(exc)
             } finally {
-                _uiState.update { it.copy(isBusy = false) }
+                endBusy()
             }
         }
 
@@ -1008,22 +1077,17 @@ class BoqViewModel(
                 when (exc.statusCode) {
                     401 -> {
                         apiClient.clearSession()
-                        _uiState.update {
-                            it.copy(
-                                isBusy = false,
-                                authUser = null,
-                                authUserEmail = null,
-                                tokenUsage = null,
-                                errorMessage = "Session expired or unauthorized (401): ${exc.detail}",
-                            )
-                        }
+                        clearOnlineSessionState(
+                            statusMessage = null,
+                            errorMessage = "Session expired or unauthorized (401): ${exc.detail}",
+                        )
                     }
                     409 -> {
                         _uiState.update {
                             it.copy(
-                                isBusy = false,
                                 stage4CBlockedReason = exc.detail,
                                 activeRemoteJob = it.activeRemoteJob?.copy(stage5Unlocked = false),
+                                remoteCalcResult = null,
                                 errorMessage = exc.detail,
                             )
                         }
@@ -1031,7 +1095,6 @@ class BoqViewModel(
                     else -> {
                         _uiState.update {
                             it.copy(
-                                isBusy = false,
                                 errorMessage = exc.detail.ifBlank { "Server error (${exc.statusCode})" },
                             )
                         }
@@ -1041,7 +1104,6 @@ class BoqViewModel(
             else -> {
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         errorMessage = exc.message ?: "Unexpected error occurred.",
                     )
                 }
@@ -1049,7 +1111,10 @@ class BoqViewModel(
         }
     }
 
-    private fun clearOnlineSessionState(message: String) {
+    private fun clearOnlineSessionState(
+        statusMessage: String? = null,
+        errorMessage: String? = null,
+    ) {
         _uiState.update {
             it.copy(
                 authUser = null,
@@ -1067,17 +1132,30 @@ class BoqViewModel(
                 remoteCalcResult = null,
                 remoteAdvisoryMd = null,
                 stage4CBlockedReason = null,
-                statusMessage = message,
+                statusMessage = statusMessage,
+                errorMessage = errorMessage ?: it.errorMessage,
             )
         }
     }
 
     private fun applyRowMutationResponse(resp: com.civilquant.offline.data.remote.RowMutationResponse, message: String) {
         _uiState.update { state ->
+            val invalidated = resp.auditCount > 0 || resp.rows != state.remoteRows
             val updatedDetail = state.activeRemoteJob?.let { detail ->
                 detail.copy(
                     job = detail.job.copy(status = resp.status.ifBlank { detail.job.status }),
                     rows = resp.rows,
+                    stage5Unlocked = if (invalidated) false else detail.stage5Unlocked,
+                    signoff = if (invalidated) {
+                        detail.signoff?.copy(
+                            isValid = false,
+                            invalidatedReason = "STAGE3_EDITED",
+                        )
+                    } else {
+                        detail.signoff
+                    },
+                    boqSummary = if (invalidated) null else detail.boqSummary,
+                    advisoryMarkdown = if (invalidated) null else detail.advisoryMarkdown,
                 )
             }
             val nextSelected = state.selectedRowId?.takeIf { sel -> resp.rows.any { it.rowId == sel } }
@@ -1086,6 +1164,8 @@ class BoqViewModel(
                 activeRemoteJob = updatedDetail,
                 remoteRows = resp.rows,
                 selectedRowId = nextSelected,
+                remoteCalcResult = if (invalidated) null else state.remoteCalcResult,
+                remoteAdvisoryMd = if (invalidated) null else state.remoteAdvisoryMd,
                 statusMessage = message,
             )
         }

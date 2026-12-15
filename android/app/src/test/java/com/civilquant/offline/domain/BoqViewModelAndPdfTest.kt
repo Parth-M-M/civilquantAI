@@ -15,11 +15,17 @@ import com.civilquant.offline.data.repository.CqOfflineMember
 import com.civilquant.offline.data.repository.CqOfflineMixConfig
 import com.civilquant.offline.data.repository.InMemoryProjectStore
 import com.civilquant.offline.data.repository.ProjectRepository
+import com.civilquant.offline.export.AndroidPdfDocumentBackend
 import com.civilquant.offline.export.BoqPdfExporter
 import com.civilquant.offline.export.BoqPdfReportModel
 import com.civilquant.offline.export.PdfCanvasBackend
+import com.civilquant.offline.ui.GCS_AUTH_MODE_OAUTH_REFRESH
+import com.civilquant.offline.ui.GCS_AUTH_MODE_SERVICE_ACCOUNT
+import com.civilquant.offline.ui.SHEET_ROLES
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -36,6 +42,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BoqViewModelAndPdfTest {
@@ -68,9 +77,12 @@ class BoqViewModelAndPdfTest {
         }
     }
 
-    private class FakePdfBackend : PdfCanvasBackend {
+    private class FakePdfBackend(
+        private val onWrite: ((BoqPdfReportModel) -> Unit)? = null,
+    ) : PdfCanvasBackend {
         val writtenModels = mutableListOf<BoqPdfReportModel>()
         override fun writeA4Pdf(model: BoqPdfReportModel, outputFile: File): File {
+            onWrite?.invoke(model)
             writtenModels += model
             outputFile.parentFile?.mkdirs()
             outputFile.writeText("%PDF-1.4\n% ${model.projectName} (${model.jobId})\n%%EOF\n")
@@ -549,5 +561,427 @@ class BoqViewModelAndPdfTest {
         // Offline project remains intact
         assertEquals(1, vm.uiState.value.projects.size)
         assertEquals("Preserved Offline Site", vm.uiState.value.activeProject?.name)
+    }
+
+    @Test
+    fun selectRemoteJobAnd409ClearStaleRemoteCalcResult() = runTest {
+        var shouldConflict = false
+        val transport = RecordingTransport { method, url, _, _ ->
+            when {
+                url.endsWith("/api/jobs/job-1") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job":{"id":"job-1","user_id":"u1","status":"COMPLETED","active_stage":"EXPORT","verifier_status":"PASSED","baseline_status":"PASSED"},"files":[],"pages":[],"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1","manual_review_status":"APPROVED"}],"is_code_warnings":[],"signoff":{"signoff_id":"so-1","job_id":"job-1","signed_by":"eng@test","snapshot_sha256":"abc","is_valid":true},"audit_trail":[],"stage5_unlocked":true,"overlay_files":[],"advisory_markdown":"Job 1 advisory"}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-1/calculate") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job_id":"job-1","status":"COMPLETED","baseline_status":"PASSED","stage5_unlocked":true,"signoff_invalidated":false,"advisory_report":{"markdown":"Job 1 calculated"},"boq_result":{"total_net_steel_kg":200.0}}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-2") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job":{"id":"job-2","user_id":"u1","status":"AWAITING_MANUAL_VERIFICATION","active_stage":"MANUAL_VERIFICATION","verifier_status":"PASSED","baseline_status":"PENDING"},"files":[],"pages":[],"rows":[{"row_id":"r2","source_file":"b.dxf","page_number":1,"element_type":"COLUMN","mark":"C1","manual_review_status":"APPROVED"}],"is_code_warnings":[],"audit_trail":[],"stage5_unlocked":false,"overlay_files":[]}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-2/calculate") && method == "POST" -> {
+                    if (shouldConflict) {
+                        HttpResponse(409, bodyBytes = """{"detail":"Stage 4C invalidated signoff"}""".toByteArray())
+                    } else {
+                        HttpResponse(
+                            200,
+                            bodyBytes = """{"job_id":"job-2","status":"COMPLETED","baseline_status":"PASSED","stage5_unlocked":true,"signoff_invalidated":false,"boq_result":{"total_net_steel_kg":350.0}}""".toByteArray(),
+                        )
+                    }
+                }
+                else -> HttpResponse(404)
+            }
+        }
+        val gcsManager = GcsSyncManager(transport)
+        val apiClient = CivilQuantApiClient("https://api.civilquant.test", transport).apply {
+            restoreSession(ApiSession(accessToken = "jwt", csrfToken = "csrf"))
+        }
+        val vm = BoqViewModel(
+            repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+            gcsSyncManager = gcsManager,
+            apiClient = apiClient,
+            pdfExporter = BoqPdfExporter(FakePdfBackend()),
+            ioDispatcher = testDispatcher,
+        )
+
+        vm.selectRemoteJob("job-1").join()
+        vm.calculateRemoteJob(MixConfig()).join()
+        assertNotNull(vm.uiState.value.remoteCalcResult)
+        assertTrue(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+
+        // Switching to job-2 must clear stale remoteCalcResult from job-1
+        vm.selectRemoteJob("job-2").join()
+        assertEquals("job-2", vm.uiState.value.activeRemoteJob?.job?.id)
+        assertNull(vm.uiState.value.remoteCalcResult)
+        assertNull(vm.uiState.value.remoteAdvisoryMd)
+
+        // Calculate job-2 then trigger 409 -> remoteCalcResult must clear to null
+        vm.calculateRemoteJob(MixConfig()).join()
+        assertNotNull(vm.uiState.value.remoteCalcResult)
+        shouldConflict = true
+        vm.calculateRemoteJob(MixConfig()).join()
+        assertNull(vm.uiState.value.remoteCalcResult)
+        assertFalse(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+    }
+
+    @Test
+    fun stage3MutationAndResumeInvalidateStage5AndClearRemoteCalcResult() = runTest {
+        val transport = RecordingTransport { method, url, _, _ ->
+            when {
+                url.endsWith("/api/jobs/job-10") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job":{"id":"job-10","user_id":"u1","status":"COMPLETED","active_stage":"EXPORT","verifier_status":"PASSED","baseline_status":"PASSED"},"files":[],"pages":[],"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1","width":"230mm","manual_review_status":"APPROVED"}],"is_code_warnings":[],"signoff":{"signoff_id":"so-10","job_id":"job-10","signed_by":"eng@test","snapshot_sha256":"abc","is_valid":true},"audit_trail":[],"stage5_unlocked":true,"overlay_files":[],"advisory_markdown":"Approved advisory"}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-10/calculate") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job_id":"job-10","status":"COMPLETED","baseline_status":"PASSED","stage5_unlocked":true,"signoff_invalidated":false,"signoff":{"signoff_id":"so-10","job_id":"job-10","signed_by":"eng@test","snapshot_sha256":"abc","is_valid":true},"advisory_report":{"markdown":"Calculated advisory"},"boq_result":{"total_net_steel_kg":180.0}}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-10/rows/r1") && method == "PATCH" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job_id":"job-10","status":"AWAITING_MANUAL_VERIFICATION","row_count":1,"audit_count":1,"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1","width":"350mm","manual_review_status":"PENDING"}]}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs/job-10/resume") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job_id":"job-10","status":"AWAITING_MANUAL_VERIFICATION","active_stage":"MANUAL_VERIFICATION","verifier_status":"PASSED","row_count":1,"flagged_count":0,"is_code_warnings":[],"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1","width":"350mm","manual_review_status":"PENDING"}],"pages":[]}""".toByteArray(),
+                )
+                else -> HttpResponse(404)
+            }
+        }
+        val gcsManager = GcsSyncManager(transport)
+        val apiClient = CivilQuantApiClient("https://api.civilquant.test", transport).apply {
+            restoreSession(ApiSession(accessToken = "jwt", csrfToken = "csrf"))
+        }
+        val vm = BoqViewModel(
+            repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+            gcsSyncManager = gcsManager,
+            apiClient = apiClient,
+            pdfExporter = BoqPdfExporter(FakePdfBackend()),
+            ioDispatcher = testDispatcher,
+        )
+
+        vm.selectRemoteJob("job-10").join()
+        vm.calculateRemoteJob(MixConfig()).join()
+        assertTrue(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+        assertTrue(vm.uiState.value.activeRemoteJob!!.signoff!!.isValid)
+        assertNotNull(vm.uiState.value.remoteCalcResult)
+
+        // Stage 3 edit immediately locks Stage 5 and invalidates signoff
+        vm.editRemoteRow("r1", mapOf("width" to "350mm")).join()
+        assertFalse(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+        assertFalse(vm.uiState.value.activeRemoteJob!!.signoff!!.isValid)
+        assertEquals("STAGE3_EDITED", vm.uiState.value.activeRemoteJob!!.signoff!!.invalidatedReason)
+        assertNull(vm.uiState.value.remoteCalcResult)
+
+        // Re-calculate then resume -> resume must also lock Stage 5, invalidate signoff, and clear remoteCalcResult/advisory
+        vm.calculateRemoteJob(MixConfig()).join()
+        assertTrue(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+        assertNotNull(vm.uiState.value.remoteCalcResult)
+
+        vm.resumeRemoteJob("job-10").join()
+        assertFalse(vm.uiState.value.activeRemoteJob!!.stage5Unlocked)
+        assertFalse(vm.uiState.value.activeRemoteJob!!.signoff!!.isValid)
+        assertEquals("STAGE3_EDITED", vm.uiState.value.activeRemoteJob!!.signoff!!.invalidatedReason)
+        assertNull(vm.uiState.value.remoteCalcResult)
+        assertNull(vm.uiState.value.remoteAdvisoryMd)
+        assertNull(vm.uiState.value.stage4CBlockedReason)
+    }
+
+    @Test
+    fun cancellationExceptionIsRethrownInLaunchActionAndDownloadRemoteExport() = runTest(testDispatcher) {
+        val transport = RecordingTransport { method, url, _, _ ->
+            when {
+                url.endsWith("/api/jobs/job-c") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job":{"id":"job-c","user_id":"u1","status":"COMPLETED","active_stage":"EXPORT","verifier_status":"PASSED","baseline_status":"PASSED"},"files":[],"pages":[],"rows":[],"is_code_warnings":[],"audit_trail":[],"stage5_unlocked":true,"overlay_files":[]}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs") && method == "GET" -> {
+                    throw CancellationException("simulated coroutine cancellation")
+                }
+                url.endsWith("/api/jobs/job-c/export/boq_pdf") && method == "GET" -> {
+                    throw CancellationException("simulated download cancellation")
+                }
+                else -> HttpResponse(404)
+            }
+        }
+        val gcsManager = GcsSyncManager(transport)
+        val apiClient = CivilQuantApiClient("https://api.civilquant.test", transport).apply {
+            restoreSession(ApiSession(accessToken = "jwt", csrfToken = "csrf"))
+        }
+        val vm = BoqViewModel(
+            repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+            gcsSyncManager = gcsManager,
+            apiClient = apiClient,
+            pdfExporter = BoqPdfExporter(FakePdfBackend()),
+            ioDispatcher = testDispatcher,
+        )
+
+        val selectJob = vm.selectRemoteJob("job-c")
+        selectJob.join()
+        assertTrue(selectJob.isCompleted)
+        assertEquals("job-c", vm.uiState.value.activeRemoteJob?.job?.id)
+
+        val refreshJob = vm.refreshRemoteJobs()
+        refreshJob.join()
+        assertTrue(refreshJob.isCancelled)
+        assertNull(vm.uiState.value.errorMessage)
+        assertFalse(vm.uiState.value.isBusy)
+
+        var caughtCancellation: CancellationException? = null
+        try {
+            vm.downloadRemoteExport("boq_pdf")
+        } catch (ce: CancellationException) {
+            caughtCancellation = ce
+        }
+        assertNotNull(caughtCancellation)
+        assertNull(vm.uiState.value.errorMessage)
+        assertFalse(vm.uiState.value.isBusy)
+    }
+
+    @Test
+    fun logoutClearsOnlineStateOn500And401ClearsAllOnlineFields() = runTest {
+        var failLogout = true
+        var failJobsWith401 = false
+        val samplePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val transport = RecordingTransport { method, url, _, _ ->
+            when {
+                url.endsWith("/api/auth/login") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"user":{"id":"u1","email":"eng@test","email_verified":true,"has_google_link":false},"csrf_token":"csrf-1","token_usage":{"total_tokens":50}}""".toByteArray(),
+                )
+                url.endsWith("/api/settings/api-keys") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"slots":[{"id":"s1","user_id":"u1","priority":1,"provider":"gemini","model_chain":["gemini-2.5-flash"],"is_active":true,"has_api_key":true,"masked_key":"AIza••••1111"}],"providers":{}}""".toByteArray(),
+                )
+                url.endsWith("/api/settings/gcs") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"config":{"user_id":"u1","bucket_name":"b1","prefix":"p1","auth_mode":"service_account","has_credentials":true,"masked_credential":"sa•••"},"least_privilege_note":"Grant objectUser"}""".toByteArray(),
+                )
+                url.endsWith("/api/jobs") && method == "GET" -> {
+                    if (failJobsWith401) {
+                        HttpResponse(401, bodyBytes = """{"detail":"Expired token"}""".toByteArray())
+                    } else {
+                        HttpResponse(
+                            200,
+                            bodyBytes = """{"jobs":[{"id":"job-1","user_id":"u1","status":"COMPLETED","active_stage":"EXPORT","verifier_status":"PASSED","baseline_status":"PASSED"}]}""".toByteArray(),
+                        )
+                    }
+                }
+                url.endsWith("/api/jobs/job-1") && method == "GET" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job":{"id":"job-1","user_id":"u1","status":"COMPLETED","active_stage":"EXPORT","verifier_status":"PASSED","baseline_status":"PASSED"},"files":[],"pages":[],"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1"}],"is_code_warnings":[],"audit_trail":[],"stage5_unlocked":true,"overlay_files":[],"advisory_markdown":"Adv"}""".toByteArray(),
+                )
+                url.contains("/api/jobs/job-1/crops/r1") && method == "GET" -> HttpResponse(200, bodyBytes = samplePng)
+                url.contains("/api/jobs/job-1/pages/image") && method == "GET" -> HttpResponse(200, bodyBytes = samplePng)
+                url.endsWith("/api/jobs/job-1/calculate") && method == "POST" -> HttpResponse(
+                    200,
+                    bodyBytes = """{"job_id":"job-1","status":"COMPLETED","baseline_status":"PASSED","stage5_unlocked":true,"signoff_invalidated":false,"advisory_report":{"markdown":"Adv"},"boq_result":{"total_net_steel_kg":100.0}}""".toByteArray(),
+                )
+                url.endsWith("/api/auth/logout") && method == "POST" -> {
+                    if (failLogout) HttpResponse(500, bodyBytes = """{"detail":"Server error"}""".toByteArray())
+                    else HttpResponse(200, bodyBytes = """{"ok":true}""".toByteArray())
+                }
+                else -> HttpResponse(404)
+            }
+        }
+        val gcsManager = GcsSyncManager(transport)
+        val apiClient = CivilQuantApiClient("https://api.civilquant.test", transport)
+        val vm = BoqViewModel(
+            repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+            gcsSyncManager = gcsManager,
+            apiClient = apiClient,
+            pdfExporter = BoqPdfExporter(FakePdfBackend()),
+            ioDispatcher = testDispatcher,
+        )
+
+        // Create offline project that must never be touched by online logout/401
+        vm.createProject("Offline Keep").join()
+
+        suspend fun populateOnlineState() {
+            vm.login("eng@test", "Pass!1234").join()
+            vm.refreshApiKeys().join()
+            vm.refreshRemoteGcsConfig().join()
+            vm.refreshRemoteJobs().join()
+            vm.selectRemoteJob("job-1").join()
+            vm.loadRowCropPng("r1").join()
+            vm.loadPageImagePng("a.dxf", 1).join()
+            vm.calculateRemoteJob(MixConfig()).join()
+        }
+
+        // 1. logout() when HTTP fails 500 still clears all online fields
+        populateOnlineState()
+        assertEquals(1, vm.uiState.value.apiKeys.size)
+        assertNotNull(vm.uiState.value.remoteGcsConfig)
+        assertEquals(1, vm.uiState.value.remoteJobs.size)
+        assertNotNull(vm.uiState.value.remoteCalcResult)
+
+        vm.logout().join()
+        val afterLogout = vm.uiState.value
+        assertNull(afterLogout.authUser)
+        assertNull(afterLogout.authUserEmail)
+        assertTrue(afterLogout.apiKeys.isEmpty())
+        assertNull(afterLogout.remoteGcsConfig)
+        assertNull(afterLogout.remoteGcsLeastPrivilegeNote)
+        assertNull(afterLogout.tokenUsage)
+        assertTrue(afterLogout.remoteJobs.isEmpty())
+        assertNull(afterLogout.activeRemoteJob)
+        assertTrue(afterLogout.remoteRows.isEmpty())
+        assertNull(afterLogout.selectedRowId)
+        assertNull(afterLogout.selectedCropPngBytes)
+        assertNull(afterLogout.selectedPagePngBytes)
+        assertNull(afterLogout.remoteCalcResult)
+        assertNull(afterLogout.remoteAdvisoryMd)
+        assertNull(afterLogout.stage4CBlockedReason)
+        assertEquals(1, afterLogout.projects.size)
+
+        // 2. 401 clears ALL online fields while preserving offline projects
+        failLogout = false
+        populateOnlineState()
+        failJobsWith401 = true
+        vm.refreshRemoteJobs().join()
+
+        val after401 = vm.uiState.value
+        assertNull(after401.authUser)
+        assertNull(after401.authUserEmail)
+        assertTrue(after401.apiKeys.isEmpty())
+        assertNull(after401.remoteGcsConfig)
+        assertNull(after401.remoteGcsLeastPrivilegeNote)
+        assertNull(after401.tokenUsage)
+        assertTrue(after401.remoteJobs.isEmpty())
+        assertNull(after401.activeRemoteJob)
+        assertTrue(after401.remoteRows.isEmpty())
+        assertNull(after401.selectedRowId)
+        assertNull(after401.selectedCropPngBytes)
+        assertNull(after401.selectedPagePngBytes)
+        assertNull(after401.remoteCalcResult)
+        assertNull(after401.remoteAdvisoryMd)
+        assertNull(after401.stage4CBlockedReason)
+        assertEquals(1, after401.projects.size)
+        assertEquals("Offline Keep", after401.activeProject?.name)
+    }
+
+    @Test
+    fun selectRemoteRowIgnoresOutOfOrderStaleCropAndPullFailurePreservesActiveHistory() = runTest {
+        val crop1 = byteArrayOf(1, 1, 1)
+        val crop2 = byteArrayOf(2, 2, 2)
+        val r1Started = CountDownLatch(1)
+        val allowR1Finish = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        val multiIo = executor.asCoroutineDispatcher()
+
+        try {
+            val transport = RecordingTransport { method, url, _, _ ->
+                when {
+                    url.endsWith("/api/jobs/job-race") && method == "GET" -> HttpResponse(
+                        200,
+                        bodyBytes = """{"job":{"id":"job-race","user_id":"u1","status":"AWAITING_MANUAL_VERIFICATION","active_stage":"MANUAL_VERIFICATION","verifier_status":"PASSED","baseline_status":"PENDING"},"files":[],"pages":[],"rows":[{"row_id":"r1","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B1"},{"row_id":"r2","source_file":"a.dxf","page_number":1,"element_type":"BEAM","mark":"B2"}],"is_code_warnings":[],"audit_trail":[],"stage5_unlocked":false,"overlay_files":[]}""".toByteArray(),
+                    )
+                    url.contains("/api/jobs/job-race/crops/r1") && method == "GET" -> {
+                        r1Started.countDown()
+                        allowR1Finish.await(3, TimeUnit.SECONDS)
+                        HttpResponse(200, bodyBytes = crop1)
+                    }
+                    url.contains("/api/jobs/job-race/crops/r2") && method == "GET" ->
+                        HttpResponse(200, bodyBytes = crop2)
+                    url.contains("storage.googleapis.com") && url.contains("missing-job") ->
+                        HttpResponse(404)
+                    url.contains("storage.googleapis.com") && url.contains("upload/storage/v1/b/civil-bucket/o") ->
+                        HttpResponse(200, bodyBytes = """{"name":"civil-bucket/active/project.cqoffline.json"}""".toByteArray())
+                    else -> HttpResponse(404)
+                }
+            }
+            val gcsManager = GcsSyncManager(transport)
+            val apiClient = CivilQuantApiClient("https://api.civilquant.test", transport).apply {
+                restoreSession(ApiSession(accessToken = "jwt", csrfToken = "csrf"))
+            }
+            val vm = BoqViewModel(
+                repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+                gcsSyncManager = gcsManager,
+                apiClient = apiClient,
+                pdfExporter = BoqPdfExporter(FakePdfBackend()),
+                ioDispatcher = multiIo,
+            )
+
+            // Offline project with existing sync history must keep its history when a different jobId pull fails
+            vm.createProject("Active Offline").join()
+            val cfg = GcsSyncConfig(bucketName = "civil-bucket", prefix = "p1", accessToken = "tok")
+            vm.pushToGcs(cfg).join()
+            val historyBeforePullFail = vm.uiState.value.syncHistory
+            assertEquals(1, historyBeforePullFail.size)
+
+            vm.pullFromGcs(cfg, "missing-job").join()
+            assertNotNull(vm.uiState.value.errorMessage)
+            assertEquals(historyBeforePullFail, vm.uiState.value.syncHistory)
+
+            // Out-of-order selectRemoteRow must ignore stale r1 crop when r2 is already selected
+            vm.selectRemoteJob("job-race").join()
+            val j1 = vm.selectRemoteRow("r1")
+            assertTrue(r1Started.await(3, TimeUnit.SECONDS))
+            val j2 = vm.selectRemoteRow("r2")
+            j2.join()
+            assertEquals("r2", vm.uiState.value.selectedRowId)
+            assertArrayEquals(crop2, vm.uiState.value.selectedCropPngBytes)
+            assertTrue(vm.uiState.value.isBusy)
+
+            allowR1Finish.countDown()
+            j1.join()
+            assertEquals("r2", vm.uiState.value.selectedRowId)
+            assertArrayEquals(crop2, vm.uiState.value.selectedCropPngBytes)
+            assertFalse(vm.uiState.value.isBusy)
+        } finally {
+            multiIo.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun uiContractsAndEmptyMemberPdfPlaceholderMatchBackendSpecs() {
+        assertEquals(
+            listOf("UNKNOWN", "FRAMING_PLAN", "SCHEDULE", "FOUNDATION_PLAN", "STAIRCASE_DETAIL", "MIXED"),
+            SHEET_ROLES,
+        )
+        assertEquals("service_account", GCS_AUTH_MODE_SERVICE_ACCOUNT)
+        assertEquals("oauth_refresh", GCS_AUTH_MODE_OAUTH_REFRESH)
+
+        val mutedCalls = mutableListOf<String>()
+        val monoCalls = mutableListOf<String>()
+        var advancedY = 0f
+        AndroidPdfDocumentBackend.renderMemberRows(
+            memberRows = emptyList(),
+            ensureSpace = {},
+            drawMono = { text, _ -> monoCalls += text },
+            drawMuted = { text, _ -> mutedCalls += text },
+            advanceY = { dy -> advancedY += dy },
+        )
+        assertEquals(listOf("No members recorded."), mutedCalls)
+        assertTrue(monoCalls.isEmpty())
+        assertEquals(14f, advancedY, 0.01f)
+    }
+
+    @Test
+    fun exportPdfTracksBusyStateViaActiveBusyCount() = runTest {
+        val gcsManager = GcsSyncManager(RecordingTransport { _, _, _, _ -> HttpResponse(404) })
+        val apiClient = CivilQuantApiClient("https://api.civilquant.test", RecordingTransport { _, _, _, _ -> HttpResponse(404) })
+        var busyDuringWrite = false
+        lateinit var vm: BoqViewModel
+        val exporter = BoqPdfExporter(
+            FakePdfBackend {
+                busyDuringWrite = vm.uiState.value.isBusy
+            },
+        )
+        vm = BoqViewModel(
+            repository = ProjectRepository(InMemoryProjectStore(), gcsManager, apiClient),
+            gcsSyncManager = gcsManager,
+            apiClient = apiClient,
+            pdfExporter = exporter,
+            ioDispatcher = testDispatcher,
+        )
+
+        vm.importBundleJson(buildSignedBundleJson()).join()
+        val outFile = File(tempFolder.root, "busy_track.pdf")
+        val res = vm.exportPdf(outFile)
+        assertTrue(res.isSuccess)
+        assertTrue(busyDuringWrite)
+        assertFalse(vm.uiState.value.isBusy)
     }
 }
