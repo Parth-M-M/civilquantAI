@@ -36,10 +36,21 @@ from app.user_vault import (
 _DEFAULT_MODELS_YAML: Path = Path(__file__).resolve().parents[1] / "config" / "models.yaml"
 _RETRY_BASE_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
 _AUTH_FAILOVER_CODES: frozenset[int] = frozenset({401, 403})
-_MODEL_ADVANCE_CODES: frozenset[int] = frozenset({400, 404, 422})
-_RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({0, 408, 429, 500, 502, 503, 504})
+_TRANSIENT_EXTRA_CODES: frozenset[int] = frozenset({0, 408, 429})
 _SELF_HOSTED_LOCAL_PROVIDERS: frozenset[str] = frozenset({"ollama", "openai_compatible"})
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code in _TRANSIENT_EXTRA_CODES or status_code >= 500
+
+
+def _is_client_model_advance(status_code: int) -> bool:
+    return (
+        400 <= status_code < 500
+        and status_code not in _AUTH_FAILOVER_CODES
+        and status_code not in _TRANSIENT_EXTRA_CODES
+    )
 
 
 class ProviderCallError(RuntimeError):
@@ -525,11 +536,11 @@ class AIFailsafeGateway:
             except ProviderCallError as exc:
                 err = exc
 
-            if err.status_code in _AUTH_FAILOVER_CODES or err.status_code in _MODEL_ADVANCE_CODES:
+            if err.status_code in _AUTH_FAILOVER_CODES or _is_client_model_advance(err.status_code):
                 raise err
             if 300 <= err.status_code < 400:
                 raise err
-            if err.status_code not in _RETRYABLE_STATUS_CODES:
+            if not _is_retryable_status(err.status_code):
                 raise err
 
             if attempt < len(_RETRY_BASE_DELAYS):
@@ -561,6 +572,10 @@ class AIFailsafeGateway:
         for slot in slots:
             slot_id = str(slot["id"])
             provider = str(slot["provider"]).strip().lower()
+            provider_cfg = self._config["providers"].get(provider, {})
+            if image_bytes is not None and provider_cfg.get("supports_vision") is False:
+                failures.append(f"slot={slot_id} ({provider}): vision not supported")
+                continue
             try:
                 wire_protocol, base_url, models = self._resolve_provider_slot_params(
                     provider,
@@ -603,7 +618,7 @@ class AIFailsafeGateway:
                             f"slot={slot_id} ({provider}): HTTP {exc.status_code} slot failover"
                         )
                         break
-                    if exc.status_code in _MODEL_ADVANCE_CODES:
+                    if _is_client_model_advance(exc.status_code):
                         failures.append(
                             f"slot={slot_id} model={model}: HTTP {exc.status_code} advance model"
                         )
@@ -734,7 +749,7 @@ class AIFailsafeGateway:
                 last_error = exc.message
                 if exc.status_code in _AUTH_FAILOVER_CODES:
                     break
-                if exc.status_code in _MODEL_ADVANCE_CODES:
+                if _is_client_model_advance(exc.status_code):
                     continue
                 break
             except (httpx.TimeoutException, httpx.HTTPError, TimeoutError, OSError) as exc:

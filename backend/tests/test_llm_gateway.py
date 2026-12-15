@@ -658,3 +658,81 @@ def test_ping_slot_tenant_check_and_status() -> None:
 
     with pytest.raises(VaultSecurityError):
         gw.ping_slot(slot_other["id"])
+
+
+@pytest.mark.parametrize("transient_code", [501, 520])
+def test_transient_5xx_status_codes_retry_and_trip_breaker(transient_code: int) -> None:
+    db = _make_db_session()
+    kek = b"x" * 32
+    user, _ = signup_user(db, f"rf-5xx-{transient_code}@example.com", "StrongPass#123")
+    slot = upsert_vault_slot(
+        db,
+        user.id,
+        "openai",
+        "sk-test-5xx-12345",
+        kek=kek,
+        priority=1,
+        model_chain=["gpt-4o-mini"],
+    )
+
+    sleeps: list[float] = []
+    clock = _FakeClock(2000.0)
+    breaker = CircuitBreakerRegistry(clock=clock)
+    state = {"attempts": 0, "succeed_on": 3}
+
+    def handler(_call: dict[str, Any]) -> ProviderResponse:
+        state["attempts"] += 1
+        if state["attempts"] < state["succeed_on"]:
+            raise ProviderCallError(transient_code, f"Upstream HTTP {transient_code}")
+        return ProviderResponse(data={"ok": True, "code": transient_code}, input_tokens=5, output_tokens=5)
+
+    gw = AIFailsafeGateway(
+        db=db,
+        user_id=user.id,
+        kek=kek,
+        transport=_RecordingTransport(handler),
+        breaker=breaker,
+        sleep_fn=sleeps.append,
+    )
+    out = gw.call_text_json("p", {}, "s", {})
+    assert out == {"ok": True, "code": transient_code}
+    assert state["attempts"] == 3
+    assert len(sleeps) == 2
+    assert not breaker.is_open(user.id, slot["id"], "gpt-4o-mini")
+
+
+def test_non_auth_client_4xx_advances_model_without_tripping_breaker() -> None:
+    db = _make_db_session()
+    kek = b"y" * 32
+    user, _ = signup_user(db, "rf-410@example.com", "StrongPass#123")
+    slot = upsert_vault_slot(
+        db,
+        user.id,
+        "openai",
+        "sk-test-410-12345",
+        kek=kek,
+        priority=1,
+        model_chain=["deprecated-model", "gpt-4o-mini"],
+    )
+
+    sleeps: list[float] = []
+    breaker = CircuitBreakerRegistry()
+
+    def handler(call: dict[str, Any]) -> ProviderResponse:
+        if call["model"] == "deprecated-model":
+            raise ProviderCallError(410, "Model retired")
+        return ProviderResponse(data={"model": call["model"]}, input_tokens=4, output_tokens=4)
+
+    gw = AIFailsafeGateway(
+        db=db,
+        user_id=user.id,
+        kek=kek,
+        transport=_RecordingTransport(handler),
+        breaker=breaker,
+        sleep_fn=sleeps.append,
+    )
+    for _ in range(4):
+        assert gw.call_text_json("p", {}, "s", {}) == {"model": "gpt-4o-mini"}
+    assert sleeps == []
+    assert not breaker.is_open(user.id, slot["id"], "deprecated-model")
+

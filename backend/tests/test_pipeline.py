@@ -20,7 +20,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.auth import signup_user  # noqa: E402
 from app.boq_engine import MixConfig  # noqa: E402
-from app.cloud_sync import save_gcs_config  # noqa: E402
+from app.cloud_sync import GcsConfigError, save_gcs_config  # noqa: E402
+from app.manual_review import SignOffGateError  # noqa: E402
 from app.db import (  # noqa: E402
     ExtractedRow,
     Job,
@@ -534,3 +535,137 @@ def test_dpdp_hard_delete_job_and_30_day_ttl_purge(tmp_path: Path) -> None:
     assert ("civilquant-dpdp-bucket", f"users/dpdp/{job2.id}/boq.csv") not in fake_gcs.objects
     assert db.get(Job, job3.id) is not None
     assert (data_root / "jobs" / job3.id).exists()
+
+
+def test_hard_delete_with_env_kek_cleans_gcs_and_fails_closed_on_wrong_kek(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _make_db_session()
+    env_kek_hex = ("ab" * 32)
+    env_kek = bytes.fromhex(env_kek_hex)
+    wrong_kek_hex = ("cd" * 32)
+    data_root = tmp_path / "data"
+    user, _ = signup_user(db, "dpdp-env-kek@example.com", "StrongPass#123")
+
+    fake_gcs = _FakeGcsClient()
+    save_gcs_config(
+        db,
+        user.id,
+        "civilquant-env-kek-bucket",
+        prefix="tenants/u1",
+        auth_mode="service_account",
+        service_account_json={"type": "service_account", "client_email": "sa@proj.iam.gserviceaccount.com"},
+        kek=env_kek,
+    )
+
+    job = create_job_packet(db, user.id, [("plan.dxf", _sample_dxf_bytes())], data_root)
+    fake_gcs.upload_bytes("civilquant-env-kek-bucket", f"tenants/u1/{job.id}/boq.csv", b"csv")
+
+    # Wrong env KEK with kek=None must fail closed and preserve DB row, disk dir, and GCS object
+    monkeypatch.setenv("CIVILQUANT_MASTER_KEK", wrong_kek_hex)
+    with pytest.raises(GcsConfigError):
+        hard_delete_job(
+            db, user.id, job.id, data_root, kek=None, gcs_client_factory=lambda _c: fake_gcs
+        )
+    db.rollback()
+    assert db.get(Job, job.id) is not None
+    assert (data_root / "jobs" / job.id).is_dir()
+    assert ("civilquant-env-kek-bucket", f"tenants/u1/{job.id}/boq.csv") in fake_gcs.objects
+
+    # Correct env KEK with kek=None AND gcs_client_factory=None (default production call) cleans up GCS, disk, and DB
+    monkeypatch.setenv("CIVILQUANT_MASTER_KEK", env_kek_hex)
+    monkeypatch.setattr("app.cloud_sync._GoogleCloudStorageAdapter", lambda _creds: fake_gcs)
+    hard_delete_job(db, user.id, job.id, data_root)
+    assert db.get(Job, job.id) is None
+    assert not (data_root / "jobs" / job.id).exists()
+    assert ("civilquant-env-kek-bucket", f"tenants/u1/{job.id}/boq.csv") not in fake_gcs.objects
+
+
+def test_execute_rerun_overwrites_stale_stage2_checkpoint(tmp_path: Path) -> None:
+    db = _make_db_session()
+    kek = b"o" * 32
+    data_root = tmp_path / "data"
+    user, _ = signup_user(db, "overwrite-ckpt@example.com", "StrongPass#123")
+    job = create_job_packet(db, user.id, [("beam.dxf", _sample_dxf_bytes())], data_root)
+
+    first = execute_job_to_stage3_pause(db, user.id, job.id, data_root, kek)
+    assert first["row_count"] >= 1
+    ckpt_path = data_root / "jobs" / job.id / "checkpoints" / "stage2_checkpoint.json"
+    assert ckpt_path.is_file()
+
+    # Corrupt stage2_checkpoint.json with a stale marker row to prove execute_job_to_stage3_pause overwrites it
+    stale_payload = json.loads(ckpt_path.read_text(encoding="utf-8"))
+    stale_payload["rows"] = [
+        {
+            "row_id": "STALE_ROW_SHOULD_BE_OVERWRITTEN",
+            "source_file": "stale.dxf",
+            "page_number": 1,
+            "sheet_role": "SCHEDULE",
+            "element_type": "BEAM",
+            "mark": "B_STALE",
+        }
+    ]
+    ckpt_path.write_text(json.dumps(stale_payload), encoding="utf-8")
+
+    execute_job_to_stage3_pause(db, user.id, job.id, data_root, kek)
+    refreshed_payload = json.loads(ckpt_path.read_text(encoding="utf-8"))
+    row_ids = {r["row_id"] for r in refreshed_payload["rows"]}
+    assert "STALE_ROW_SHOULD_BE_OVERWRITTEN" not in row_ids
+    assert any(r["mark"] == "B1" for r in refreshed_payload["rows"])
+
+    # Clear DB rows so resume_job_from_checkpoints reads from stage2_checkpoint.json -> gets fresh rows, not stale
+    for db_r in db.scalars(select(ExtractedRow).where(ExtractedRow.job_id == job.id)).all():
+        db.delete(db_r)
+    db.commit()
+    resumed = resume_job_from_checkpoints(db, user.id, job.id, data_root, kek)
+    assert all(r.row_id != "STALE_ROW_SHOULD_BE_OVERWRITTEN" for r in resumed["rows"])
+    assert any(r.mark == "B1" for r in resumed["rows"])
+
+
+def test_signoff_without_data_root_still_enforces_m15_warning(tmp_path: Path) -> None:
+    db = _make_db_session()
+    kek = b"m" * 32
+    data_root = tmp_path / "data"
+    user, _ = signup_user(db, "m15-nodataroot@example.com", "StrongPass#123")
+    job = create_job_packet(db, user.id, [("beam.dxf", _sample_dxf_bytes())], data_root)
+    paused = execute_job_to_stage3_pause(db, user.id, job.id, data_root, kek)
+
+    b1_row = next(r for r in paused["rows"] if r.mark == "B1" and r.element_type == ElementType.BEAM)
+    apply_stage3_edit(
+        db,
+        user.id,
+        job.id,
+        b1_row.row_id,
+        {"span_or_length": "4500mm", "concrete_grade": "M15"},
+        edited_by=user.email,
+    )
+    for r in paused["rows"]:
+        if ":plan:" in r.row_id:
+            exclude_stage3_row(db, user.id, job.id, r.row_id, "Plan tag", edited_by=user.email)
+    approve_stage3_row(
+        db, user.id, job.id, b1_row.row_id, edited_by=user.email, acknowledge_review_flag=True
+    )
+
+    # Calling sign_off_stage3_job with data_root=None must still require IS 456 M15 warning acknowledgment
+    with pytest.raises(SignOffGateError, match="M15"):
+        sign_off_stage3_job(
+            db,
+            user.id,
+            job.id,
+            signed_by=user.email,
+            acknowledged_warnings=[],
+            allow_review_ack=True,
+            data_root=None,
+        )
+
+    signoff = sign_off_stage3_job(
+        db,
+        user.id,
+        job.id,
+        signed_by=user.email,
+        acknowledged_warnings=["IS 456: Minimum RCC grade is M20; M15 is PCC-only"],
+        allow_review_ack=True,
+        data_root=None,
+    )
+    assert signoff.is_valid is True
+

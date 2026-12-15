@@ -451,7 +451,7 @@ def _finalize_stage3_pause(
 ) -> dict[str, Any]:
     review_csv_path = export_review_csv(verified_rows, job_dir / "stage3" / "takeoff_review.csv")
     stage2_ckpt_path = checkpoints_dir / "stage2_checkpoint.json"
-    if not stage2_ckpt_path.is_file():
+    if resumed_from != "stage2_checkpoint":
         checkpoint_payload = {
             "schema_version": "1.0",
             "status": "AWAITING_MANUAL_VERIFICATION",
@@ -910,11 +910,13 @@ def sign_off_stage3_job(
                 if token not in effective_ack:
                     effective_ack.append(token)
 
-    required_warnings = (
-        _load_required_stage2_warnings(_job_dir(Path(data_root), job_id))
-        if data_root is not None
-        else []
-    )
+    active_rows = [r for r in rows if r.manual_review_status.strip().upper() != "EXCLUDED"]
+    row_warnings = validate_stage2a_rows(active_rows).is_code_warnings if active_rows else []
+    if data_root is not None:
+        ckpt_warnings = _load_required_stage2_warnings(_job_dir(Path(data_root), job_id))
+        required_warnings = list(dict.fromkeys([*ckpt_warnings, *row_warnings]))
+    else:
+        required_warnings = list(row_warnings)
     signoff = sign_off_review(
         rows,
         signed_by=signer,
@@ -1151,20 +1153,14 @@ def _cleanup_job_storage_and_row(
     gcs_client_factory: Callable[[dict[str, Any]], CloudStorageClientProtocol] | None = None,
 ) -> None:
     if db.get(GcsConfig, job.user_id) is not None:
-        effective_kek = kek
-        if effective_kek is None:
-            try:
-                effective_kek = resolve_master_kek()
-            except Exception:
-                effective_kek = None
-        if effective_kek is not None and (gcs_client_factory is not None or kek is not None):
-            delete_job_from_gcs(
-                db,
-                job.user_id,
-                job.id,
-                effective_kek,
-                client_factory=gcs_client_factory,
-            )
+        effective_kek = kek if kek is not None else resolve_master_kek()
+        delete_job_from_gcs(
+            db,
+            job.user_id,
+            job.id,
+            effective_kek,
+            client_factory=gcs_client_factory,
+        )
 
     job_dir = _job_dir(Path(data_root), job.id)
     if job_dir.exists():
