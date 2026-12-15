@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -104,6 +105,7 @@ fun SettingsScreen(
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
 
     // BYOK Vault form
+    var editingSlotId by remember { mutableStateOf<String?>(null) }
     var selectedProvider by remember { mutableStateOf("gemini") }
     var apiKeyInput by remember { mutableStateOf("") }
     var priorityInput by remember { mutableStateOf("1") }
@@ -376,6 +378,21 @@ fun SettingsScreen(
                                         )
                                     }
                                     Row {
+                                        IconButton(
+                                            onClick = {
+                                                editingSlotId = slot.id
+                                                selectedProvider = slot.provider.lowercase()
+                                                    .takeIf { it in BYOK_PROVIDERS }
+                                                    ?: selectedProvider
+                                                apiKeyInput = ""
+                                                priorityInput = slot.priority.toString()
+                                                modelChainInput = slot.modelChain.joinToString(", ")
+                                                providerBaseUrl = slot.baseUrl.orEmpty()
+                                                slotActive = slot.isActive
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit Slot")
+                                        }
                                         IconButton(onClick = { onTestApiKey(slot.id) }) {
                                             Icon(Icons.Default.PlayArrow, contentDescription = "Ping Test", tint = statusColors.ok)
                                         }
@@ -388,11 +405,35 @@ fun SettingsScreen(
                         }
                     }
 
-                    Text(
-                        text = "Add / Update Provider Key",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (editingSlotId != null) {
+                                "Update Provider Slot ($editingSlotId)"
+                            } else {
+                                "Add / Update Provider Key"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (editingSlotId != null) {
+                            TextButton(
+                                onClick = {
+                                    editingSlotId = null
+                                    apiKeyInput = ""
+                                    priorityInput = "1"
+                                    modelChainInput = "gemini-2.5-flash"
+                                    providerBaseUrl = ""
+                                    slotActive = true
+                                },
+                            ) {
+                                Text("Cancel Edit")
+                            }
+                        }
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BYOK_PROVIDERS.forEach { prov ->
                             FilterChip(
@@ -405,7 +446,15 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
-                        label = { Text("API Key (${selectedProvider})") },
+                        label = {
+                            Text(
+                                if (editingSlotId != null) {
+                                    "API Key (${selectedProvider}, leave blank to keep existing)"
+                                } else {
+                                    "API Key (${selectedProvider})"
+                                },
+                            )
+                        },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -449,18 +498,19 @@ fun SettingsScreen(
                             onSaveApiKey(
                                 selectedProvider,
                                 apiKeyInput.trim().ifBlank { null },
-                                null,
+                                editingSlotId,
                                 priorityInput.toIntOrNull() ?: 1,
                                 models,
                                 providerBaseUrl.trim().ifBlank { null },
                                 slotActive,
                             )
                             apiKeyInput = ""
+                            editingSlotId = null
                         },
-                        enabled = !uiState.isBusy && (apiKeyInput.isNotBlank() || selectedProvider == "ollama"),
+                        enabled = !uiState.isBusy && (editingSlotId != null || apiKeyInput.isNotBlank() || selectedProvider == "ollama"),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Save BYOK Key Slot")
+                        Text(if (editingSlotId != null) "Update BYOK Key Slot" else "Save BYOK Key Slot")
                     }
                 }
             }

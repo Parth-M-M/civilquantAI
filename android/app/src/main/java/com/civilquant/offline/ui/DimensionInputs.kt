@@ -20,6 +20,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.civilquant.offline.domain.MemberInput
 import com.civilquant.offline.domain.UnitConversions
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -34,7 +36,8 @@ enum class DimUnit(val label: String) {
 /**
  * Pure-JVM unit-preserving dimension parser & formatter backed by [UnitConversions].
  * Supports explicit imperial (`10'-6"`, `9"`, Unicode primes), explicit metric (`230mm`, `15cm`, `4.5m`),
- * and bare numbers scaled by [DimUnit]. Rejects blank, non-finite, zero, and negative values.
+ * and bare numbers scaled by [DimUnit]. Rejects blank, non-finite, zero (unless `allowZero = true`),
+ * and negative values.
  */
 object DimensionInputParser {
 
@@ -45,8 +48,16 @@ object DimensionInputParser {
         """^\s*[+-]?\d+(?:\.\d+)?\s*(?:'|ft|feet|foot|"|in|inch|inches|mm|cm|m)\b.*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val ZERO_EXPLICIT_RE = Regex(
+        """^\s*0+(?:\.0+)?\s*(?:'|ft|feet|foot|"|in|inch|inches|mm|cm|m)?(?:\s*-\s*0+(?:\.0+)?\s*(?:"|in|inch|inches)?)?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
-    fun parseToMeters(raw: String, fallbackUnit: DimUnit = DimUnit.M): Double? {
+    fun parseToMeters(
+        raw: String,
+        fallbackUnit: DimUnit = DimUnit.M,
+        allowZero: Boolean = false,
+    ): Double? {
         val text = raw.trim()
         if (text.isEmpty()) return null
 
@@ -55,7 +66,8 @@ object DimensionInputParser {
 
         val plain = normalized.toDoubleOrNull()
         if (plain != null) {
-            if (!plain.isFinite() || plain <= 0.0) return null
+            if (!plain.isFinite() || plain < 0.0) return null
+            if (plain == 0.0) return if (allowZero) 0.0 else null
             val scale = when (fallbackUnit) {
                 DimUnit.MM -> 0.001
                 DimUnit.CM -> 0.01
@@ -66,12 +78,52 @@ object DimensionInputParser {
             return if (meters.isFinite() && meters > 0.0) meters else null
         }
 
+        if (allowZero && ZERO_EXPLICIT_RE.matches(normalized)) {
+            return 0.0
+        }
+
         if (!EXPLICIT_UNIT_RE.matches(normalized) && !normalized.contains('\'') && !normalized.contains('"')) {
             return null
         }
 
         val meters = UnitConversions.parseLengthToMeters(normalized)
         return if (meters.isFinite() && meters > 0.0) meters else null
+    }
+
+    /** Format a meter value into an editable bare-unit string for [DimensionInputField] initialization. */
+    fun formatMetersForUnit(
+        meters: Double,
+        unit: DimUnit,
+        allowZero: Boolean = false,
+    ): String {
+        if (!meters.isFinite() || meters < 0.0) return ""
+        if (meters == 0.0) return if (allowZero) "0" else ""
+        return when (unit) {
+            DimUnit.MM -> formatCleanDecimal(meters * 1000.0, scale = 2)
+            DimUnit.CM -> formatCleanDecimal(meters * 100.0, scale = 2)
+            DimUnit.M -> formatCleanDecimal(meters, scale = 4)
+            DimUnit.FT_IN -> {
+                val exactInches = meters / IN_TO_M
+                val totalInches = exactInches.roundToInt()
+                if (totalInches > 0 && abs(exactInches - totalInches) < 1e-2) {
+                    val feet = totalInches / 12
+                    val inches = totalInches % 12
+                    "${feet}'-${inches}\""
+                } else {
+                    formatCleanDecimal(meters / FT_TO_M, scale = 4)
+                }
+            }
+        }
+    }
+
+    private fun formatCleanDecimal(value: Double, scale: Int): String {
+        if (!value.isFinite()) return ""
+        val bd = BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_UP)
+        return if (bd.compareTo(BigDecimal.ZERO) == 0) {
+            "0"
+        } else {
+            bd.stripTrailingZeros().toPlainString()
+        }
     }
 
     fun formatWithUnit(rawOrMeters: Any?, unit: DimUnit): String {
@@ -221,6 +273,40 @@ object RebarPresets {
     }
 }
 
+/**
+ * Pure-JVM form validation helper for the offline structural member editor dialog.
+ */
+object OfflineMemberFormValidator {
+    fun parsePositiveQty(raw: String): Double? =
+        raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+
+    fun areRequiredDimsValid(
+        memberType: String,
+        dim1Meters: Double?,
+        dim2Meters: Double?,
+        dim3Meters: Double?,
+        dim4Meters: Double?,
+    ): Boolean = when (memberType.trim().lowercase()) {
+        "slab", "column", "shear_wall" ->
+            dim1Meters != null && dim2Meters != null && dim3Meters != null
+        "beam", "footing", "staircase" ->
+            dim1Meters != null && dim2Meters != null && dim3Meters != null && dim4Meters != null
+        else -> false
+    }
+
+    fun isFormValid(
+        idText: String,
+        qtyRaw: String,
+        memberType: String,
+        dim1Meters: Double?,
+        dim2Meters: Double?,
+        dim3Meters: Double?,
+        dim4Meters: Double?,
+    ): Boolean = idText.isNotBlank() &&
+        parsePositiveQty(qtyRaw) != null &&
+        areRequiredDimsValid(memberType, dim1Meters, dim2Meters, dim3Meters, dim4Meters)
+}
+
 @Composable
 fun DimensionInputField(
     label: String,
@@ -231,13 +317,9 @@ fun DimensionInputField(
     initialUnit: DimUnit = DimUnit.M,
     allowZero: Boolean = false,
 ) {
-    var selectedUnit by remember(label) { mutableStateOf(initialUnit) }
+    var selectedUnit by remember(label, initialUnit) { mutableStateOf(initialUnit) }
     val trimmed = rawValue.trim()
-    val parsedMeters = when {
-        trimmed.isEmpty() -> null
-        allowZero && (trimmed == "0" || trimmed == "0.0" || trimmed == "0m" || trimmed == "0mm") -> 0.0
-        else -> DimensionInputParser.parseToMeters(trimmed, selectedUnit)
-    }
+    val parsedMeters = DimensionInputParser.parseToMeters(trimmed, selectedUnit, allowZero = allowZero)
     val isInvalid = trimmed.isNotEmpty() && parsedMeters == null
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -250,7 +332,7 @@ fun DimensionInputField(
                     selected = selectedUnit == unit,
                     onClick = {
                         selectedUnit = unit
-                        val updated = if (trimmed.isEmpty()) null else DimensionInputParser.parseToMeters(trimmed, unit)
+                        val updated = DimensionInputParser.parseToMeters(trimmed, unit, allowZero = allowZero)
                         onMetersChange(updated)
                     },
                     label = { Text(unit.label, style = MaterialTheme.typography.labelSmall) },
@@ -261,12 +343,7 @@ fun DimensionInputField(
             value = rawValue,
             onValueChange = { next ->
                 onRawValueChange(next)
-                val nextTrimmed = next.trim()
-                val meters = when {
-                    nextTrimmed.isEmpty() -> null
-                    allowZero && (nextTrimmed == "0" || nextTrimmed == "0.0" || nextTrimmed == "0m" || nextTrimmed == "0mm") -> 0.0
-                    else -> DimensionInputParser.parseToMeters(nextTrimmed, selectedUnit)
-                }
+                val meters = DimensionInputParser.parseToMeters(next, selectedUnit, allowZero = allowZero)
                 onMetersChange(meters)
             },
             label = { Text(label) },

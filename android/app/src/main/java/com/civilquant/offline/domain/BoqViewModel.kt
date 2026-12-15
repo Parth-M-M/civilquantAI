@@ -204,6 +204,14 @@ class BoqViewModel(
         _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun clearErrorMessage() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     // ------------------------------------------------------------------
     // Offline Mode Actions
     // ------------------------------------------------------------------

@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,10 @@ import com.civilquant.offline.data.remote.UploadFilePart
 import com.civilquant.offline.domain.AppMode
 import com.civilquant.offline.domain.BoqUiState
 import com.civilquant.offline.domain.MixConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,12 +117,14 @@ fun ProjectListScreen(
     onOpenVaultTab: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val statusColors = LocalCivilQuantColors.current
 
     var selectedFiles by remember { mutableStateOf<List<UploadFilePart>>(emptyList()) }
     val sheetRoles = remember { mutableStateMapOf<String, String>() }
     var autoRun by remember { mutableStateOf(true) }
     var localUploadError by remember { mutableStateOf<String?>(null) }
+    var readingStatus by remember { mutableStateOf<String?>(null) }
 
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
@@ -126,44 +134,95 @@ fun ProjectListScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val loaded = mutableListOf<UploadFilePart>()
-        val rejected = mutableListOf<String>()
-        for (uri in uris) {
-            val fileName = resolveDisplayName(context, uri)
-            val ext = fileName.substringAfterLast('.', "").lowercase().let { if (it.isEmpty()) "" else ".$it" }
-            if (ext == ".dwg") {
-                rejected += "Native .dwg file '$fileName' is not supported. Export to .dxf and re-upload."
-                continue
+        scope.launch {
+            readingStatus = "Reading ${uris.size} selected blueprint file(s)..."
+            localUploadError = null
+            val (loaded, rejected) = withContext(Dispatchers.IO) {
+                val loadedList = mutableListOf<UploadFilePart>()
+                val rejectedList = mutableListOf<String>()
+                for (uri in uris) {
+                    try {
+                        val fileName = resolveDisplayName(context, uri)
+                        val ext = fileName.substringAfterLast('.', "").lowercase()
+                            .let { if (it.isEmpty()) "" else ".$it" }
+                        if (ext == ".dwg") {
+                            rejectedList += "Native .dwg file '$fileName' is not supported. Export to .dxf and re-upload."
+                            continue
+                        }
+                        if (ext !in ALLOWED_BLUEPRINT_EXTS) {
+                            rejectedList += "Unsupported file '$fileName'. Allowed: PDF, DXF, PNG/JPG/TIFF/BMP/WEBP."
+                            continue
+                        }
+                        val bytes = readUriBytes(context, uri)
+                        if (bytes == null || bytes.isEmpty()) {
+                            rejectedList += "Could not read file '$fileName' (empty or unreadable)."
+                            continue
+                        }
+                        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                        loadedList += UploadFilePart(fileName = fileName, contentType = mime, bytes = bytes)
+                    } catch (exc: SecurityException) {
+                        rejectedList += "Permission denied reading selected file: ${exc.message ?: "SecurityException"}"
+                    } catch (exc: IOException) {
+                        rejectedList += "I/O error reading selected file: ${exc.message ?: "IOException"}"
+                    } catch (exc: Exception) {
+                        rejectedList += "Failed to read selected file: ${exc.message ?: exc::class.java.simpleName}"
+                    }
+                }
+                loadedList to rejectedList
             }
-            if (ext !in ALLOWED_BLUEPRINT_EXTS) {
-                rejected += "Unsupported file '$fileName'. Allowed: PDF, DXF, PNG/JPG/TIFF/BMP/WEBP."
-                continue
+            if (loaded.isNotEmpty()) {
+                loaded.forEach { part -> sheetRoles.putIfAbsent(part.fileName, "UNKNOWN") }
+                selectedFiles = (selectedFiles + loaded).distinctBy { it.fileName }
             }
-            val bytes = readUriBytes(context, uri)
-            if (bytes == null || bytes.isEmpty()) {
-                rejected += "Could not read file '$fileName'."
-                continue
-            }
-            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            loaded += UploadFilePart(fileName = fileName, contentType = mime, bytes = bytes)
-            sheetRoles.putIfAbsent(fileName, "UNKNOWN")
+            localUploadError = rejected.takeIf { it.isNotEmpty() }?.joinToString("\n")
+            readingStatus = null
         }
-        if (loaded.isNotEmpty()) {
-            selectedFiles = (selectedFiles + loaded).distinctBy { it.fileName }
-        }
-        localUploadError = rejected.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
     val offlineBundlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val bytes = readUriBytes(context, uri)
-        if (bytes == null || bytes.isEmpty()) {
-            localUploadError = "Selected .cqoffline.json file is empty or unreadable."
-        } else {
+        scope.launch {
+            readingStatus = "Reading .cqoffline.json bundle..."
             localUploadError = null
-            onImportBundleJson(bytes.toString(Charsets.UTF_8))
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = readUriBytes(context, uri)
+                    if (bytes == null || bytes.isEmpty()) {
+                        Result.failure(IllegalStateException("Selected .cqoffline.json file is empty or unreadable."))
+                    } else {
+                        Result.success(bytes.toString(Charsets.UTF_8))
+                    }
+                } catch (exc: SecurityException) {
+                    Result.failure(
+                        IllegalStateException(
+                            "Permission denied reading .cqoffline.json: ${exc.message ?: "SecurityException"}",
+                            exc,
+                        ),
+                    )
+                } catch (exc: IOException) {
+                    Result.failure(
+                        IllegalStateException(
+                            "I/O error reading .cqoffline.json: ${exc.message ?: "IOException"}",
+                            exc,
+                        ),
+                    )
+                } catch (exc: Exception) {
+                    Result.failure(
+                        IllegalStateException(
+                            exc.message ?: "Failed to read .cqoffline.json.",
+                            exc,
+                        ),
+                    )
+                }
+            }
+            readingStatus = null
+            result.onSuccess { json ->
+                onImportBundleJson(json)
+            }.onFailure { err ->
+                localUploadError = err.message ?: "Selected .cqoffline.json file is empty or unreadable."
+            }
         }
     }
 
@@ -212,6 +271,27 @@ fun ProjectListScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        if (readingStatus != null) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = readingStatus!!,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
@@ -302,6 +382,7 @@ fun ProjectListScreen(
                                         ),
                                     )
                                 },
+                                enabled = readingStatus == null,
                             ) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                                 Spacer(Modifier.padding(horizontal = 4.dp))
@@ -536,6 +617,7 @@ fun ProjectListScreen(
                                 onClick = {
                                     offlineBundlePicker.launch(arrayOf("application/json", "text/*", "*/*"))
                                 },
+                                enabled = readingStatus == null,
                             ) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                                 Spacer(Modifier.padding(horizontal = 3.dp))
@@ -840,11 +922,7 @@ private fun resolveDisplayName(context: Context, uri: Uri): String {
 }
 
 private fun readUriBytes(context: Context, uri: Uri): ByteArray? =
-    try {
-        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-    } catch (_: Exception) {
-        null
-    }
+    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
 
 private fun formatEpoch(epochMs: Long): String {
     if (epochMs <= 0L) return "just now"

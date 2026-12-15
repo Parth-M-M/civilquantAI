@@ -124,7 +124,7 @@ private fun CivilQuantApp(viewModel: BoqViewModel) {
         val msg = uiState.statusMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearMessages()
+            viewModel.clearStatusMessage()
         }
     }
 
@@ -202,7 +202,7 @@ private fun CivilQuantApp(viewModel: BoqViewModel) {
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = { viewModel.clearMessages() }) {
+                                TextButton(onClick = { viewModel.clearErrorMessage() }) {
                                     Text("Dismiss")
                                 }
                             }

@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +79,8 @@ fun ResultsScreen(
     val statusColors = LocalCivilQuantColors.current
 
     var localMessage by remember { mutableStateOf<String?>(null) }
-    var pendingArtifact by remember { mutableStateOf<String?>(null) }
+    var isLocalError by remember { mutableStateOf(false) }
+    var pendingArtifact by rememberSaveable { mutableStateOf<String?>(null) }
 
     val remoteExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
@@ -89,14 +91,16 @@ fun ResultsScreen(
         scope.launch {
             val res = onDownloadRemoteArtifact(artifact)
             res.onSuccess { bytes ->
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(bytes)
-                        out.flush()
+                writeBytesToUri(context, uri, bytes)
+                    .onSuccess {
+                        isLocalError = false
+                        localMessage = "Saved $artifact (${bytes.size} bytes)."
+                    }.onFailure { err ->
+                        isLocalError = true
+                        localMessage = err.message ?: "Failed to write $artifact."
                     }
-                }
-                localMessage = "Saved $artifact (${bytes.size} bytes)."
             }.onFailure { err ->
+                isLocalError = true
                 localMessage = err.message ?: "Failed to download $artifact."
             }
         }
@@ -110,15 +114,19 @@ fun ResultsScreen(
             val tempFile = File(context.cacheDir, "civilquant_offline_export.pdf")
             val res = onExportOfflinePdf(tempFile)
             res.onSuccess { file ->
-                withContext(Dispatchers.IO) {
+                val writeRes = withContext(Dispatchers.IO) {
                     val bytes = file.readBytes()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(bytes)
-                        out.flush()
-                    }
+                    writeBytesToUriInternal(context, uri, bytes)
                 }
-                localMessage = "Saved A4 BOQ PDF."
+                writeRes.onSuccess {
+                    isLocalError = false
+                    localMessage = "Saved A4 BOQ PDF."
+                }.onFailure { err ->
+                    isLocalError = true
+                    localMessage = err.message ?: "Failed to write A4 BOQ PDF."
+                }
             }.onFailure { err ->
+                isLocalError = true
                 localMessage = err.message ?: "PDF export failed."
             }
         }
@@ -131,14 +139,16 @@ fun ResultsScreen(
         scope.launch {
             try {
                 val json = onExportOfflineBundleJson()
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                        out.flush()
+                writeBytesToUri(context, uri, json.toByteArray(Charsets.UTF_8))
+                    .onSuccess {
+                        isLocalError = false
+                        localMessage = "Exported .cqoffline.json bundle."
+                    }.onFailure { err ->
+                        isLocalError = true
+                        localMessage = err.message ?: "Failed to write .cqoffline.json."
                     }
-                }
-                localMessage = "Exported .cqoffline.json bundle."
             } catch (exc: Exception) {
+                isLocalError = true
                 localMessage = exc.message ?: "Failed to export .cqoffline.json."
             }
         }
@@ -168,6 +178,8 @@ fun ResultsScreen(
         var concreteGrade by remember(detail.job.id) { mutableStateOf("M20") }
         var steelGrade by remember(detail.job.id) { mutableStateOf("Fe500") }
         var wastage by remember(detail.job.id) { mutableStateOf("0") }
+        var cementKgStr by remember(detail.job.id) { mutableStateOf("380") }
+        var bagsStr by remember(detail.job.id) { mutableStateOf("6.5") }
         var projectName by remember(detail.job.id) { mutableStateOf("CivilQuant Project ${detail.job.id}") }
 
         LazyColumn(
@@ -178,8 +190,17 @@ fun ResultsScreen(
         ) {
             if (localMessage != null) {
                 item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                        Text(localMessage!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isLocalError) statusColors.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = localMessage!!,
+                            color = if (isLocalError) statusColors.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
                     }
                 }
             }
@@ -239,6 +260,23 @@ fun ResultsScreen(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                        if (mixMode == "design") {
+                            OutlinedTextField(
+                                value = cementKgStr,
+                                onValueChange = { cementKgStr = it },
+                                label = { Text("Cement (kg/m3)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (mixMode == "custom") {
+                            OutlinedTextField(
+                                value = bagsStr,
+                                onValueChange = { bagsStr = it },
+                                label = { Text("Cement Bags per m3") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Button(
                             onClick = {
                                 onCalculateRemoteJob(
@@ -247,6 +285,8 @@ fun ResultsScreen(
                                         concreteGrade = concreteGrade.ifBlank { "M20" },
                                         steelGrade = steelGrade.ifBlank { "Fe500" },
                                         wastagePercent = wastage.toDoubleOrNull() ?: 0.0,
+                                        cementKgPerM3 = if (mixMode == "design") cementKgStr.toDoubleOrNull() ?: 380.0 else null,
+                                        bagsPerM3 = if (mixMode == "custom") bagsStr.toDoubleOrNull() ?: 6.5 else null,
                                     ),
                                     projectName.trim().ifBlank { null },
                                 )
@@ -425,8 +465,17 @@ fun ResultsScreen(
         ) {
             if (localMessage != null) {
                 item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                        Text(localMessage!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isLocalError) statusColors.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = localMessage!!,
+                            color = if (isLocalError) statusColors.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
                     }
                 }
             }
@@ -669,4 +718,28 @@ private fun PushGcsDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+private suspend fun writeBytesToUri(
+    context: android.content.Context,
+    uri: Uri,
+    bytes: ByteArray,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    writeBytesToUriInternal(context, uri, bytes)
+}
+
+private fun writeBytesToUriInternal(
+    context: android.content.Context,
+    uri: Uri,
+    bytes: ByteArray,
+): Result<Unit> = try {
+    val stream = context.contentResolver.openOutputStream(uri)
+        ?: return Result.failure(IllegalStateException("Unable to open output stream for selected destination."))
+    stream.use { out ->
+        out.write(bytes)
+        out.flush()
+    }
+    Result.success(Unit)
+} catch (exc: Exception) {
+    Result.failure(exc)
 }

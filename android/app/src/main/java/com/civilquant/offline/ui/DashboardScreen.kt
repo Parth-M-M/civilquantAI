@@ -4,7 +4,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -53,23 +57,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.civilquant.offline.data.remote.Stage3RowDto
 import com.civilquant.offline.domain.AppMode
 import com.civilquant.offline.domain.BoqUiState
 import com.civilquant.offline.domain.MemberInput
 import com.civilquant.offline.domain.MixConfig
-import com.civilquant.offline.domain.UnitConversions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val ELEMENT_TYPES = listOf("SLAB", "BEAM", "COLUMN", "FOOTING", "STAIRCASE", "SHEAR_WALL")
@@ -170,7 +180,7 @@ private fun OnlineStage3Inspector(
     val selectedRow = rows.firstOrNull { it.rowId == uiState.selectedRowId } ?: rows.firstOrNull()
 
     var showFullPage by remember { mutableStateOf(false) }
-    var zoomPct by remember { mutableFloatStateOf(100f) }
+    var serverZoomPct by remember { mutableFloatStateOf(100f) }
     var showAddRowDialog by remember { mutableStateOf(false) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var showExcludeDialog by remember { mutableStateOf(false) }
@@ -258,28 +268,72 @@ private fun OnlineStage3Inspector(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val imageBytes = if (showFullPage) uiState.selectedPagePngBytes else uiState.selectedCropPngBytes
+                        var viewerScale by remember(imageBytes) { mutableFloatStateOf(1f) }
+                        var panOffset by remember(imageBytes) { mutableStateOf(Offset.Zero) }
+
+                        val bitmapState by produceState<BlueprintBitmapState>(
+                            initialValue = if (imageBytes == null || imageBytes.isEmpty()) {
+                                BlueprintBitmapState.Empty
+                            } else {
+                                BlueprintBitmapState.Loading
+                            },
+                            imageBytes,
+                        ) {
+                            val bytes = imageBytes
+                            if (bytes == null || bytes.isEmpty()) {
+                                value = BlueprintBitmapState.Empty
+                            } else {
+                                value = BlueprintBitmapState.Loading
+                                val decoded = withContext(Dispatchers.Default) {
+                                    decodeSampledImageBitmap(bytes, maxEdgePx = 2048)
+                                }
+                                value = if (decoded != null) {
+                                    BlueprintBitmapState.Ready(decoded)
+                                } else {
+                                    BlueprintBitmapState.Error
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Blueprint Viewport (${zoomPct.roundToInt()}%)",
+                                text = if (showFullPage) {
+                                    "Full Page Viewer (${(viewerScale * 100f).roundToInt()}%)"
+                                } else {
+                                    "Crop Fetch: ${serverZoomPct.roundToInt()}% • View: ${(viewerScale * 100f).roundToInt()}%"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    if (showFullPage) {
-                                        onLoadPageImagePng(selectedRow.sourceFile.ifBlank { null }, selectedRow.pageNumber)
-                                    } else {
-                                        onLoadRowCropPng(selectedRow.rowId, zoomPct.roundToInt().coerceIn(25, 400))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (viewerScale != 1f || panOffset != Offset.Zero) {
+                                    TextButton(
+                                        onClick = {
+                                            viewerScale = 1f
+                                            panOffset = Offset.Zero
+                                        },
+                                    ) {
+                                        Text("Reset")
                                     }
-                                },
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null)
-                                Spacer(Modifier.padding(horizontal = 2.dp))
-                                Text("Fetch")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (showFullPage) {
+                                            onLoadPageImagePng(selectedRow.sourceFile.ifBlank { null }, selectedRow.pageNumber)
+                                        } else {
+                                            onLoadRowCropPng(selectedRow.rowId, serverZoomPct.roundToInt().coerceIn(25, 400))
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null)
+                                    Spacer(Modifier.padding(horizontal = 2.dp))
+                                    Text("Fetch")
+                                }
                             }
                         }
 
@@ -288,7 +342,7 @@ private fun OnlineStage3Inspector(
                                 selected = !showFullPage,
                                 onClick = {
                                     showFullPage = false
-                                    onLoadRowCropPng(selectedRow.rowId, zoomPct.roundToInt().coerceIn(25, 400))
+                                    onLoadRowCropPng(selectedRow.rowId, serverZoomPct.roundToInt().coerceIn(25, 400))
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                             ) {
@@ -306,17 +360,12 @@ private fun OnlineStage3Inspector(
                             }
                         }
 
-                        Slider(
-                            value = zoomPct,
-                            onValueChange = { zoomPct = it },
-                            valueRange = 25f..400f,
-                        )
-
-                        val imageBytes = if (showFullPage) uiState.selectedPagePngBytes else uiState.selectedCropPngBytes
-                        val imageBitmap = remember(imageBytes) {
-                            imageBytes?.let { bytes ->
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }
+                        if (!showFullPage) {
+                            Slider(
+                                value = serverZoomPct,
+                                onValueChange = { serverZoomPct = it },
+                                valueRange = 25f..400f,
+                            )
                         }
 
                         Box(
@@ -325,29 +374,75 @@ private fun OnlineStage3Inspector(
                                 .height(240.dp)
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                                 .clipToBounds()
-                                .pointerInput(Unit) {
-                                    detectTransformGestures { _, _, zoomChange, _ ->
-                                        zoomPct = (zoomPct * zoomChange).coerceIn(25f, 400f)
+                                .pointerInput(imageBytes) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2 || viewerScale > 1.01f) {
+                                                val zoomChange = event.calculateZoom()
+                                                val panChange = event.calculatePan()
+                                                val nextScale = (viewerScale * zoomChange).coerceIn(0.5f, 4f)
+                                                viewerScale = nextScale
+                                                panOffset = if (nextScale <= 1.01f) {
+                                                    Offset.Zero
+                                                } else {
+                                                    val maxPanX = size.width * (nextScale - 1f) * 0.5f + 200f
+                                                    val maxPanY = size.height * (nextScale - 1f) * 0.5f + 200f
+                                                    Offset(
+                                                        x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                                        y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY),
+                                                    )
+                                                }
+                                                event.changes.forEach { change ->
+                                                    if (change.positionChanged()) {
+                                                        change.consume()
+                                                    }
+                                                }
+                                            }
+                                        } while (event.changes.any { it.pressed })
                                     }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (imageBitmap != null) {
-                                val scale = (zoomPct / 100f).coerceIn(0.25f, 4f)
-                                Image(
-                                    bitmap = imageBitmap,
-                                    contentDescription = "Blueprint crop for ${selectedRow.mark}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer(scaleX = scale, scaleY = scale),
-                                )
-                            } else {
-                                Text(
-                                    text = "Tap Fetch or select a row to load PNG crop / full sheet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            when (val state = bitmapState) {
+                                is BlueprintBitmapState.Ready -> {
+                                    Image(
+                                        bitmap = state.bitmap,
+                                        contentDescription = "Blueprint crop for ${selectedRow.mark}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer(
+                                                scaleX = viewerScale,
+                                                scaleY = viewerScale,
+                                                translationX = panOffset.x,
+                                                translationY = panOffset.y,
+                                            ),
+                                    )
+                                }
+                                BlueprintBitmapState.Loading -> {
+                                    Text(
+                                        text = "Decoding blueprint image...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                BlueprintBitmapState.Error -> {
+                                    Text(
+                                        text = "Could not decode blueprint PNG.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = statusColors.error,
+                                    )
+                                }
+                                BlueprintBitmapState.Empty -> {
+                                    Text(
+                                        text = "Tap Fetch or select a row to load PNG crop / full sheet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1115,52 +1210,34 @@ private fun OfflineMemberEditorDialog(
     var idText by remember(initial.id) { mutableStateOf(initial.id) }
     var qtyText by remember(initial.id) { mutableStateOf(initial.qty.toString()) }
 
-    // Dimension raw text states for active fields
-    var dim1Raw by remember(draft.memberType) {
-        mutableStateOf(
-            when (draft.memberType.lowercase()) {
-                "slab" -> dimStr(draft.lxM)
-                "beam", "column", "staircase" -> dimStr(draft.widthM)
-                "footing" -> dimStr(draft.lengthM)
-                "shear_wall" -> dimStr(draft.thicknessM)
-                else -> ""
-            },
-        )
-    }
-    var dim2Raw by remember(draft.memberType) {
-        mutableStateOf(
-            when (draft.memberType.lowercase()) {
-                "slab" -> dimStr(draft.lyM)
-                "beam", "column" -> dimStr(draft.depthM)
-                "footing" -> dimStr(draft.breadthM)
-                "staircase" -> dimStr(draft.waistThicknessM)
-                "shear_wall" -> dimStr(draft.heightM)
-                else -> ""
-            },
-        )
-    }
-    var dim3Raw by remember(draft.memberType) {
-        mutableStateOf(
-            when (draft.memberType.lowercase()) {
-                "slab" -> dimStr(draft.thicknessM)
-                "beam", "shear_wall" -> dimStr(draft.lengthM)
-                "column" -> dimStr(draft.heightM)
-                "footing" -> dimStr(draft.edgeDepthM)
-                "staircase" -> dimStr(draft.runM)
-                else -> ""
-            },
-        )
-    }
-    var dim4Raw by remember(draft.memberType) {
-        mutableStateOf(
-            when (draft.memberType.lowercase()) {
-                "beam" -> dimStr(draft.slabThicknessM)
-                "footing" -> dimStr(draft.totalDepthM)
-                "staircase" -> dimStr(draft.riseM)
-                else -> ""
-            },
-        )
-    }
+    val dimDefaults = remember(initial.id, draft.memberType) { initMemberDims(draft) }
+    var dim1Raw by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.raw1) }
+    var dim2Raw by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.raw2) }
+    var dim3Raw by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.raw3) }
+    var dim4Raw by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.raw4) }
+
+    var dim1Meters by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.m1) }
+    var dim2Meters by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.m2) }
+    var dim3Meters by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.m3) }
+    var dim4Meters by remember(initial.id, draft.memberType) { mutableStateOf(dimDefaults.m4) }
+
+    val parsedQty = OfflineMemberFormValidator.parsePositiveQty(qtyText)
+    val allRequiredDimsValid = OfflineMemberFormValidator.areRequiredDimsValid(
+        memberType = draft.memberType,
+        dim1Meters = dim1Meters,
+        dim2Meters = dim2Meters,
+        dim3Meters = dim3Meters,
+        dim4Meters = dim4Meters,
+    )
+    val canSave = OfflineMemberFormValidator.isFormValid(
+        idText = idText,
+        qtyRaw = qtyText,
+        memberType = draft.memberType,
+        dim1Meters = dim1Meters,
+        dim2Meters = dim2Meters,
+        dim3Meters = dim3Meters,
+        dim4Meters = dim4Meters,
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1196,6 +1273,12 @@ private fun OfflineMemberEditorDialog(
                         },
                         enabled = isNew,
                         label = { Text("Member ID") },
+                        isError = idText.isBlank(),
+                        supportingText = if (idText.isBlank()) {
+                            { Text("Member ID is required") }
+                        } else {
+                            null
+                        },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -1203,9 +1286,18 @@ private fun OfflineMemberEditorDialog(
                         value = qtyText,
                         onValueChange = {
                             qtyText = it
-                            draft = draft.copy(qty = it.toDoubleOrNull() ?: 1.0)
+                            OfflineMemberFormValidator.parsePositiveQty(it)?.let { validQty ->
+                                draft = draft.copy(qty = validQty)
+                            }
                         },
                         label = { Text("Qty") },
+                        isError = parsedQty == null,
+                        supportingText = if (parsedQty == null) {
+                            { Text("Must be > 0") }
+                        } else {
+                            null
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(0.6f),
                     )
@@ -1240,19 +1332,28 @@ private fun OfflineMemberEditorDialog(
                             label = "Lx Span",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(lxM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(lxM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Ly Span",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(lyM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(lyM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Slab Thickness",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(thicknessM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(thicknessM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                     }
@@ -1261,27 +1362,39 @@ private fun OfflineMemberEditorDialog(
                             label = "Beam Width (b)",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(widthM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(widthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Beam Total Depth (D)",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(depthM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(depthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Beam Length",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(lengthM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(lengthM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Slab Deduction Thickness",
                             rawValue = dim4Raw,
                             onRawValueChange = { dim4Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(slabThicknessM = m) },
+                            onMetersChange = { m ->
+                                dim4Meters = m
+                                if (m != null) draft = draft.copy(slabThicknessM = m)
+                            },
                             initialUnit = DimUnit.MM,
                             allowZero = true,
                         )
@@ -1291,21 +1404,30 @@ private fun OfflineMemberEditorDialog(
                             label = "Column Width (b)",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(widthM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(widthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Column Depth (D)",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(depthM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(depthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Column Height (H)",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(heightM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(heightM = m)
+                            },
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1321,26 +1443,38 @@ private fun OfflineMemberEditorDialog(
                             label = "Footing Length",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(lengthM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(lengthM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Footing Breadth",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(breadthM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(breadthM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Edge Depth",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(edgeDepthM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(edgeDepthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Total Depth",
                             rawValue = dim4Raw,
                             onRawValueChange = { dim4Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(totalDepthM = m) },
+                            onMetersChange = { m ->
+                                dim4Meters = m
+                                if (m != null) draft = draft.copy(totalDepthM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                     }
@@ -1349,26 +1483,38 @@ private fun OfflineMemberEditorDialog(
                             label = "Flight Width",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(widthM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(widthM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Waist Thickness",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(waistThicknessM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(waistThicknessM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Horizontal Run",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(runM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(runM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Total Rise",
                             rawValue = dim4Raw,
                             onRawValueChange = { dim4Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(riseM = m) },
+                            onMetersChange = { m ->
+                                dim4Meters = m
+                                if (m != null) draft = draft.copy(riseM = m)
+                            },
                         )
                     }
                     "shear_wall" -> {
@@ -1376,29 +1522,49 @@ private fun OfflineMemberEditorDialog(
                             label = "Wall Thickness",
                             rawValue = dim1Raw,
                             onRawValueChange = { dim1Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(thicknessM = m) },
+                            onMetersChange = { m ->
+                                dim1Meters = m
+                                if (m != null) draft = draft.copy(thicknessM = m)
+                            },
                             initialUnit = DimUnit.MM,
                         )
                         DimensionInputField(
                             label = "Wall Height",
                             rawValue = dim2Raw,
                             onRawValueChange = { dim2Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(heightM = m) },
+                            onMetersChange = { m ->
+                                dim2Meters = m
+                                if (m != null) draft = draft.copy(heightM = m)
+                            },
                         )
                         DimensionInputField(
                             label = "Wall Length",
                             rawValue = dim3Raw,
                             onRawValueChange = { dim3Raw = it },
-                            onMetersChange = { m -> if (m != null) draft = draft.copy(lengthM = m) },
+                            onMetersChange = { m ->
+                                dim3Meters = m
+                                if (m != null) draft = draft.copy(lengthM = m)
+                            },
                         )
                     }
+                }
+
+                if (!allRequiredDimsValid) {
+                    Text(
+                        text = "Enter valid values for all required dimensions before saving.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(draft.copy(id = idText.trim())) },
-                enabled = idText.isNotBlank(),
+                onClick = {
+                    val validQty = parsedQty ?: return@Button
+                    onSave(draft.copy(id = idText.trim(), qty = validQty))
+                },
+                enabled = canSave,
             ) {
                 Text("Save Member")
             }
@@ -1407,7 +1573,106 @@ private fun OfflineMemberEditorDialog(
     )
 }
 
-private fun dimStr(raw: Any?): String {
-    val v = UnitConversions.parseLengthToMeters(raw)
-    return if (v > 0.0) v.toString() else ""
+private data class MemberDimDefaults(
+    val raw1: String,
+    val raw2: String,
+    val raw3: String,
+    val raw4: String,
+    val m1: Double?,
+    val m2: Double?,
+    val m3: Double?,
+    val m4: Double?,
+)
+
+private fun initMemberDims(member: MemberInput): MemberDimDefaults {
+    fun pair(raw: Any?, unit: DimUnit, allowZero: Boolean = false): Pair<String, Double?> {
+        val meters = parseMemberLengthMeters(raw, allowZero = allowZero)
+        val formatted = if (meters != null) {
+            DimensionInputParser.formatMetersForUnit(meters, unit, allowZero = allowZero)
+        } else {
+            ""
+        }
+        return formatted to meters
+    }
+
+    val (r1, m1) = when (member.memberType.lowercase()) {
+        "slab" -> pair(member.lxM, DimUnit.M)
+        "beam" -> pair(member.widthM, DimUnit.MM)
+        "column" -> pair(member.widthM, DimUnit.MM)
+        "footing" -> pair(member.lengthM, DimUnit.M)
+        "staircase" -> pair(member.widthM, DimUnit.M)
+        "shear_wall" -> pair(member.thicknessM, DimUnit.MM)
+        else -> "" to null
+    }
+    val (r2, m2) = when (member.memberType.lowercase()) {
+        "slab" -> pair(member.lyM, DimUnit.M)
+        "beam" -> pair(member.depthM, DimUnit.MM)
+        "column" -> pair(member.depthM, DimUnit.MM)
+        "footing" -> pair(member.breadthM, DimUnit.M)
+        "staircase" -> pair(member.waistThicknessM, DimUnit.MM)
+        "shear_wall" -> pair(member.heightM, DimUnit.M)
+        else -> "" to null
+    }
+    val (r3, m3) = when (member.memberType.lowercase()) {
+        "slab" -> pair(member.thicknessM, DimUnit.MM)
+        "beam" -> pair(member.lengthM, DimUnit.M)
+        "column" -> pair(member.heightM, DimUnit.M)
+        "footing" -> pair(member.edgeDepthM, DimUnit.MM)
+        "staircase" -> pair(member.runM, DimUnit.M)
+        "shear_wall" -> pair(member.lengthM, DimUnit.M)
+        else -> "" to null
+    }
+    val (r4, m4) = when (member.memberType.lowercase()) {
+        "beam" -> pair(member.slabThicknessM, DimUnit.MM, allowZero = true)
+        "footing" -> pair(member.totalDepthM, DimUnit.MM)
+        "staircase" -> pair(member.riseM, DimUnit.M)
+        else -> "" to null
+    }
+    return MemberDimDefaults(r1, r2, r3, r4, m1, m2, m3, m4)
 }
+
+private fun parseMemberLengthMeters(raw: Any?, allowZero: Boolean = false): Double? {
+    if (raw == null || raw is Boolean) return null
+    if (raw is Number) {
+        val v = raw.toDouble()
+        if (!v.isFinite() || v < 0.0) return null
+        return if (v == 0.0) (if (allowZero) 0.0 else null) else v
+    }
+    if (raw is String) {
+        return DimensionInputParser.parseToMeters(raw, DimUnit.M, allowZero = allowZero)
+    }
+    return null
+}
+
+private sealed interface BlueprintBitmapState {
+    data object Empty : BlueprintBitmapState
+    data object Loading : BlueprintBitmapState
+    data class Ready(val bitmap: ImageBitmap) : BlueprintBitmapState
+    data object Error : BlueprintBitmapState
+}
+
+private fun decodeSampledImageBitmap(bytes: ByteArray, maxEdgePx: Int = 2048): ImageBitmap? =
+    try {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) {
+            null
+        } else {
+            var inSampleSize = 1
+            while ((width / inSampleSize) > maxEdgePx || (height / inSampleSize) > maxEdgePx) {
+                inSampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
+        }
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Exception) {
+        null
+    }
