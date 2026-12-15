@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -19,7 +20,7 @@ interface ProjectDao {
     @Query("SELECT * FROM projects WHERE projectId = :projectId LIMIT 1")
     suspend fun getProject(projectId: String): ProjectEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertProject(project: ProjectEntity)
 
     @Query("DELETE FROM projects WHERE projectId = :projectId")
@@ -40,10 +41,10 @@ interface ProjectDao {
     @Query("SELECT * FROM members WHERE projectId = :projectId ORDER BY sortOrder ASC, id ASC")
     suspend fun getMembersForProject(projectId: String): List<MemberEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMember(member: MemberEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMembers(members: List<MemberEntity>)
 
     @Query("DELETE FROM members WHERE id = :memberId")
@@ -55,7 +56,7 @@ interface ProjectDao {
     @Query("SELECT * FROM signoff_status WHERE projectId = :projectId LIMIT 1")
     suspend fun getSignOffStatus(projectId: String): SignOffStatusEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSignOffStatus(status: SignOffStatusEntity)
 
     @Query("DELETE FROM signoff_status WHERE projectId = :projectId")
@@ -64,7 +65,7 @@ interface ProjectDao {
     @Query("SELECT * FROM gcs_sync_config WHERE id = 1 LIMIT 1")
     suspend fun getGcsSyncConfig(): GcsSyncConfigEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertGcsSyncConfig(config: GcsSyncConfigEntity)
 
     @Query("SELECT * FROM sync_history WHERE projectId = :projectId ORDER BY syncedAtEpochMs DESC, id DESC")

@@ -1,6 +1,8 @@
 package com.civilquant.offline.data.local
 
 import android.content.Context
+import androidx.room.EntityInsertionAdapter
+import androidx.room.EntityUpsertionAdapter
 import androidx.room.RoomOpenHelper
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.junit.Assert.assertEquals
@@ -29,7 +31,17 @@ class RoomSchemaTest {
                 "isOpen" -> true
                 "inTransaction" -> false
                 "getVersion" -> 5
-                else -> null
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    java.lang.Double.TYPE -> 0.0
+                    java.lang.Short.TYPE -> 0.toShort()
+                    java.lang.Byte.TYPE -> 0.toByte()
+                    java.lang.Character.TYPE -> '\u0000'
+                    else -> null
+                }
             }
         } as SupportSQLiteDatabase
     }
@@ -156,5 +168,39 @@ class RoomSchemaTest {
         val builderMethod = CivilQuantDatabase.Companion::class.java
             .getDeclaredMethod("buildDatabase", Context::class.java)
         assertEquals(CivilQuantDatabase::class.java, builderMethod.returnType)
+    }
+
+    @Test
+    fun projectDaoUsesRoomUpsertionAdaptersInsteadOfReplaceInsertAdapters() {
+        val daoImplClass = Class.forName("com.civilquant.offline.data.local.ProjectDao_Impl")
+        val upsertionFieldNames = daoImplClass.declaredFields
+            .filter { EntityUpsertionAdapter::class.java.isAssignableFrom(it.type) }
+            .map { it.name }
+            .toSet()
+
+        assertTrue(
+            "ProjectEntity must use Room @Upsert (EntityUpsertionAdapter) to avoid CASCADE delete on replace; found=$upsertionFieldNames",
+            upsertionFieldNames.any { it.contains("ProjectEntity") },
+        )
+        assertTrue(
+            "MemberEntity must use Room @Upsert (EntityUpsertionAdapter); found=$upsertionFieldNames",
+            upsertionFieldNames.any { it.contains("MemberEntity") },
+        )
+        assertTrue(
+            "SignOffStatusEntity must use Room @Upsert (EntityUpsertionAdapter); found=$upsertionFieldNames",
+            upsertionFieldNames.any { it.contains("SignOffStatusEntity") },
+        )
+        assertTrue(
+            "GcsSyncConfigEntity must use Room @Upsert (EntityUpsertionAdapter); found=$upsertionFieldNames",
+            upsertionFieldNames.any { it.contains("GcsSyncConfigEntity") },
+        )
+
+        val insertionFieldNames = daoImplClass.declaredFields
+            .filter { EntityInsertionAdapter::class.java.isAssignableFrom(it.type) }
+            .map { it.name }
+        assertFalse(
+            "ProjectEntity must NOT use EntityInsertionAdapter (INSERT OR REPLACE triggers ON DELETE CASCADE); found=$insertionFieldNames",
+            insertionFieldNames.any { it.contains("ProjectEntity") },
+        )
     }
 }
