@@ -1,0 +1,1614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CivilQuant — Structural Blueprint to BOQ &amp; BBS</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #273549;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --radius: 8px;
+      --font: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      background: #0b1120;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.3px;
+    }
+    .brand span.tag {
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .auth-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text);
+    }
+    .pill.ok { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+    .pill.warn { border-color: rgba(245, 158, 11, 0.5); color: #fde68a; }
+    .pill.danger { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+    button, .btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button:hover, .btn:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent-dark); border-color: var(--accent); color: #fff; }
+    button.success { background: #15803d; border-color: var(--ok); color: #fff; }
+    button.danger { background: #991b1b; border-color: var(--danger); color: #fff; }
+    button.small { padding: 3px 8px; font-size: 12px; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input, select, textarea {
+      background: #0b1120;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .container { max-width: 1520px; margin: 0 auto; padding: 16px 20px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card h2, .card h3 { margin-top: 0; font-size: 15px; }
+    .banner {
+      padding: 10px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .banner.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
+    .banner.danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
+    .banner.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+    .banner.info { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.4); color: #bae6fd; }
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      text-align: left;
+    }
+    .step.active {
+      border-color: var(--accent);
+      color: var(--text);
+      background: rgba(56, 189, 248, 0.12);
+      font-weight: 600;
+    }
+    .step.done {
+      border-color: rgba(34, 197, 94, 0.5);
+      color: #86efac;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .split-pane {
+      display: grid;
+      grid-template-columns: 42% 58%;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 1100px) {
+      .split-pane, .grid-2, .grid-3, .stepper { grid-template-columns: 1fr; }
+    }
+    .crop-viewport {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      min-height: 380px;
+      max-height: 540px;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+    }
+    .crop-viewport img {
+      max-width: none;
+      display: block;
+      border-radius: 4px;
+      background: #fff;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 5px 6px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #0f172a; color: var(--muted); position: sticky; top: 0; z-index: 1; }
+    tr.selected { background: rgba(56, 189, 248, 0.12); }
+    tr.excluded { opacity: 0.55; }
+    .table-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+    .cell-input { width: 100%; min-width: 70px; padding: 3px 5px; font-size: 12px; }
+    .ai-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 3px;
+      padding: 2px 6px;
+      font-size: 11px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .hidden { display: none !important; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    .form-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+    .form-row label { font-size: 12px; color: var(--muted); }
+    .drawer {
+      background: #0b1120;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    pre {
+      background: #020617;
+      border: 1px solid var(--border);
+      padding: 10px;
+      border-radius: 6px;
+      overflow: auto;
+      white-space: pre-wrap;
+      font-size: 12px;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+    .flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>CivilQuant</span>
+      <span class="tag">IS 456 / 2502 / 13920 / 1200</span>
+    </div>
+    <div class="auth-bar" id="authBar">
+      <span class="pill" id="userBadge">Not signed in</span>
+      <span class="pill hidden" id="tokenLedgerBadge">Tokens: 0</span>
+      <button id="btnToggleSettings" class="hidden" type="button">Vault &amp; GCS Settings</button>
+      <button id="btnLogout" class="hidden" type="button">Logout</button>
+      <button id="btnDeleteAccount" class="danger hidden" type="button">Delete Account (DPDP)</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <div id="globalAlert" class="banner hidden"></div>
+
+    <!-- Auth Panel -->
+    <section id="authPanel" class="card">
+      <h2>Sign In or Create Account</h2>
+      <div class="grid-2">
+        <div>
+          <h3>Login / Signup</h3>
+          <div class="form-row">
+            <label for="authEmail">Email</label>
+            <input id="authEmail" type="email" placeholder="engineer@firm.com" autocomplete="email" />
+          </div>
+          <div class="form-row">
+            <label for="authPassword">Password (min 6 chars)</label>
+            <input id="authPassword" type="password" placeholder="••••••••" autocomplete="current-password" />
+          </div>
+          <div class="flex-row">
+            <button id="btnLogin" class="primary" type="button">Login</button>
+            <button id="btnSignup" type="button">Sign Up</button>
+          </div>
+          <div id="verifyBox" class="hidden" style="margin-top:12px;">
+            <div class="form-row">
+              <label for="verifyTokenInput">Email Verification Token</label>
+              <input id="verifyTokenInput" type="text" placeholder="Paste verification token" />
+            </div>
+            <button id="btnVerifyEmail" type="button">Verify Email</button>
+          </div>
+        </div>
+        <div>
+          <h3>Password Reset &amp; Google OAuth</h3>
+          <div class="form-row">
+            <label for="resetTokenInput">Reset Token (via Forgot Password)</label>
+            <input id="resetTokenInput" type="text" placeholder="Paste reset token" />
+          </div>
+          <div class="form-row">
+            <label for="resetNewPassword">New Password</label>
+            <input id="resetNewPassword" type="password" placeholder="New strong password" />
+          </div>
+          <div class="flex-row" style="margin-bottom:12px;">
+            <button id="btnForgotPw" type="button">Request Reset Token</button>
+            <button id="btnResetPw" type="button">Reset Password</button>
+          </div>
+          <div class="form-row">
+            <label for="googleIdTokenInput">Google ID Token</label>
+            <input id="googleIdTokenInput" type="text" placeholder="Google OAuth ID token" />
+          </div>
+          <button id="btnGoogleLogin" type="button">Continue with Google</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workspace (Authenticated) -->
+    <main id="workspace" class="hidden">
+      <!-- BYOK Vault & GCS Settings Drawer -->
+      <section id="settingsDrawer" class="drawer hidden">
+        <div class="flex-row" style="justify-content:space-between; margin-bottom:10px;">
+          <h2 style="margin:0;">BYOK AI Key Vault, Token Usage &amp; GCS Connector</h2>
+          <button id="btnCloseSettings" class="small" type="button">Close</button>
+        </div>
+
+        <div class="banner info">
+          <strong>Third-Party AI Privacy Notice (Spec §3.2):</strong>
+          Enabled cloud BYOK slots (<code>gemini</code>, <code>openai</code>, <code>openrouter</code>, <code>groq</code>,
+          <code>kimi</code>, <code>mistral</code>, <code>anthropic</code>) transmit cropped schedule/plan regions and
+          metadata directly to your selected AI provider under your own API key. For air-gapped or strictly confidential
+          drawings, configure local <code>ollama</code> in <code>self_hosted</code> mode or run offline deterministic fallback.
+        </div>
+
+        <div class="grid-2">
+          <!-- BYOK Vault -->
+          <div class="card">
+            <h3>BYOK AI Provider Slots (AES-256-GCM Encrypted)</h3>
+            <div class="grid-2">
+              <div class="form-row">
+                <label for="vaultProvider">Provider</label>
+                <select id="vaultProvider">
+                  <option value="gemini">gemini (Google Gemini)</option>
+                  <option value="openai">openai (OpenAI)</option>
+                  <option value="openrouter">openrouter (OpenRouter)</option>
+                  <option value="groq">groq (Groq)</option>
+                  <option value="kimi">kimi (Moonshot AI)</option>
+                  <option value="mistral">mistral (Mistral AI)</option>
+                  <option value="anthropic">anthropic (Anthropic Claude)</option>
+                  <option value="ollama">ollama (Local Self-Hosted)</option>
+                  <option value="openai_compatible">openai_compatible (Custom)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="vaultPriority">Priority (1 = Primary)</label>
+                <input id="vaultPriority" type="number" min="1" value="1" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="vaultApiKey">API Key (Write-Only; stored encrypted)</label>
+              <input id="vaultApiKey" type="password" placeholder="Paste provider API key" />
+            </div>
+            <div class="grid-2">
+              <div class="form-row">
+                <label for="vaultModels">Model Chain (comma-separated, optional)</label>
+                <input id="vaultModels" type="text" placeholder="e.g. gpt-4o, gpt-4o-mini" />
+              </div>
+              <div class="form-row">
+                <label for="vaultBaseUrl">Base URL Override (optional HTTPS / self_hosted)</label>
+                <input id="vaultBaseUrl" type="text" placeholder="https://..." />
+              </div>
+            </div>
+            <button id="btnSaveSlot" class="primary" type="button">Save BYOK Slot</button>
+
+            <h4 style="margin:14px 0 6px;">Configured Slots (Masked Previews Only)</h4>
+            <div id="vaultSlotsList" class="muted">No BYOK slots configured (offline fallback active).</div>
+            <h4 style="margin:14px 0 6px;">Token Usage Ledger Summary</h4>
+            <pre id="tokenLedgerDetails">{}</pre>
+          </div>
+
+          <!-- GCS Connector -->
+          <div class="card">
+            <h3>Per-User Bucket-Scoped GCS Connector</h3>
+            <div class="banner warn" id="gcsLeastPrivilegeNote">
+              Grant only <code>roles/storage.objectUser</code> on this single bucket/prefix (never project-wide Storage Admin).
+            </div>
+            <div class="grid-2">
+              <div class="form-row">
+                <label for="gcsBucket">Bucket Name</label>
+                <input id="gcsBucket" type="text" placeholder="my-civilquant-bucket" />
+              </div>
+              <div class="form-row">
+                <label for="gcsPrefix">Prefix (Optional)</label>
+                <input id="gcsPrefix" type="text" placeholder="firm/structural" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="gcsAuthMode">Auth Mode</label>
+              <select id="gcsAuthMode">
+                <option value="service_account">service_account (JSON Key)</option>
+                <option value="oauth_refresh">oauth_refresh (Refresh Token)</option>
+              </select>
+            </div>
+            <div class="form-row" id="gcsSaGroup">
+              <label for="gcsSaJson">Service Account JSON</label>
+              <textarea id="gcsSaJson" rows="4" placeholder='{"type":"service_account","client_email":"..."}'></textarea>
+            </div>
+            <div class="form-row hidden" id="gcsOauthGroup">
+              <label for="gcsOauthToken">OAuth Refresh Token</label>
+              <input id="gcsOauthToken" type="password" placeholder="1//..." />
+            </div>
+            <div class="flex-row">
+              <button id="btnSaveGcs" class="primary" type="button">Save GCS Config</button>
+              <button id="btnTestGcs" type="button">Test GCS Connection</button>
+            </div>
+            <div id="gcsStatusSummary" class="muted" style="margin-top:10px;">Not configured.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6-Stage Stepper -->
+      <nav class="stepper" id="stageStepper" aria-label="Pipeline Stages">
+        <button class="step active" data-stage="0" type="button">0. Upload &amp; Ingest</button>
+        <button class="step" data-stage="1" type="button">1. Extract AI</button>
+        <button class="step" data-stage="2" type="button">2. Verify AI</button>
+        <button class="step" data-stage="3" type="button">3. Manual Sign-Off</button>
+        <button class="step" data-stage="4" type="button">4. Calculate &amp; Baseline Audit</button>
+        <button class="step" data-stage="5" type="button">5. Export &amp; Sync</button>
+      </nav>
+
+      <!-- Stage 0-2 Upload & Job Management -->
+      <section class="card" id="stageUploadCard">
+        <div class="grid-2">
+          <div>
+            <h2>Stage 0–2: Upload Drawing Packet &amp; Run Extraction</h2>
+            <div class="banner info" style="margin-bottom:10px;">
+              <label class="flex-row" style="cursor:pointer;">
+                <input id="privacyNoticeAck" type="checkbox" />
+                <span>
+                  <strong>Third-Party AI Privacy Notice:</strong> I acknowledge that configured cloud BYOK AI keys
+                  transmit drawing crops to external provider APIs (uncheck/skip BYOK keys for 100% offline processing).
+                </span>
+              </label>
+            </div>
+            <div class="form-row">
+              <label for="jobFilesInput">Structural Drawings (`.pdf`, `.dxf`, `.png`, `.jpg`, `.tiff`, `.bmp`, `.webp` — export `.dwg` to `.dxf` first; max 25 files / 50MB file / 200MB packet)</label>
+              <input id="jobFilesInput" type="file" multiple accept=".pdf,.dxf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" />
+            </div>
+            <div class="flex-row">
+              <button id="btnUploadJob" class="primary" type="button">Upload &amp; Run to Stage 3</button>
+              <button id="btnResumeJob" type="button" disabled>Resume from Checkpoints</button>
+              <button id="btnDeleteJob" class="danger" type="button" disabled>Delete Job (DPDP)</button>
+            </div>
+          </div>
+          <div>
+            <h3>Your Jobs (30-Day DPDP Retention)</h3>
+            <div class="form-row">
+              <label for="jobSelect">Active Job</label>
+              <select id="jobSelect"></select>
+            </div>
+            <div id="jobMetaBar" class="flex-row muted">No job selected.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Stage 3 Split-Pane Verification Workspace -->
+      <section class="card hidden" id="stage3Card">
+        <div class="flex-row" style="justify-content:space-between; margin-bottom:10px;">
+          <h2 style="margin:0;">Stage 3: Split-Pane Manual Verification &amp; SHA-256 Sign-Off</h2>
+          <div class="flex-row">
+            <span id="signoffBadge" class="pill warn">Sign-Off: PENDING</span>
+            <button id="btnBulkApprove" class="success small" type="button">Bulk Approve OK Rows</button>
+            <button id="btnToggleAddRow" class="small" type="button">+ Add Missing Row</button>
+          </div>
+        </div>
+
+        <div id="resignWarningBanner" class="banner danger hidden"></div>
+
+        <!-- Add Missing Row Inline Form -->
+        <div id="addRowForm" class="drawer hidden">
+          <h3>Add Missing Structural Row</h3>
+          <div class="grid-3">
+            <div class="form-row"><label>Row ID (optional)</label><input id="addRowId" placeholder="auto-generated" /></div>
+            <div class="form-row"><label>Element Type</label>
+              <select id="addElementType">
+                <option>BEAM</option><option>SLAB</option><option>COLUMN</option>
+                <option>FOOTING</option><option>STAIRCASE</option><option>SHEAR_WALL</option>
+              </select>
+            </div>
+            <div class="form-row"><label>Mark</label><input id="addMark" placeholder="e.g. B2" /></div>
+            <div class="form-row"><label>Width</label><input id="addWidth" placeholder="230mm" /></div>
+            <div class="form-row"><label>Depth / Thick</label><input id="addDepth" placeholder="450mm" /></div>
+            <div class="form-row"><label>Span / Length</label><input id="addSpan" placeholder="4000mm" /></div>
+            <div class="form-row"><label>Breadth</label><input id="addBreadth" placeholder="4000mm (slabs/footings)" /></div>
+            <div class="form-row"><label>Concrete / Steel Grade</label>
+              <div class="flex-row"><input id="addConcGrade" value="M25" style="width:70px;" /><input id="addSteelGrade" value="Fe500" style="width:80px;" /></div>
+            </div>
+            <div class="form-row"><label>Source Unit</label><input id="addUnit" value="mm" /></div>
+            <div class="form-row"><label>Main Rebar Spec</label><input id="addMainRebar" placeholder="2-16mm top; 3-16mm bot" /></div>
+            <div class="form-row"><label>Dist / Sec Rebar</label><input id="addDistRebar" placeholder="8mm@200mm" /></div>
+            <div class="form-row"><label>Stirrup / Tie Spec</label><input id="addStirrup" placeholder="2L-8mm@150mm" /></div>
+          </div>
+          <div class="flex-row">
+            <button id="btnSubmitAddRow" class="primary small" type="button">Add Row</button>
+            <button id="btnCancelAddRow" class="small" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="split-pane">
+          <!-- Left Pane: File/Page Switcher + Zoomed Crop Viewer -->
+          <div>
+            <div class="flex-row" style="margin-bottom:8px; justify-content:space-between;">
+              <div class="flex-row">
+                <label class="muted" for="pageSwitcher">Page:</label>
+                <select id="pageSwitcher"></select>
+                <button id="btnViewModeToggle" class="small" type="button">Showing: Row Crop</button>
+              </div>
+              <div class="flex-row">
+                <button id="btnZoomOut" class="small" type="button">-</button>
+                <input id="zoomRange" type="range" min="25" max="400" step="25" value="100" style="width:100px;" />
+                <span id="zoomLabel" class="muted">100%</span>
+                <button id="btnZoomIn" class="small" type="button">+</button>
+              </div>
+            </div>
+            <div class="crop-viewport" id="cropViewport">
+              <img id="cropImage" alt="Stage 3 region crop preview" class="hidden" />
+              <span id="cropPlaceholder" class="muted">Select a row in the table to auto-load its zoomed PNG crop.</span>
+            </div>
+            <div id="selectedRowSummary" class="muted" style="margin-top:6px;"></div>
+          </div>
+
+          <!-- Right Pane: Editable Verification Grid & Sign-Off -->
+          <div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Mark / Type</th>
+                    <th>Dims (W × D × L × B)</th>
+                    <th>Qty / Grades</th>
+                    <th>Rebar &amp; Stirrups</th>
+                    <th>Unit / Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="rowsTbody"></tbody>
+              </table>
+            </div>
+
+            <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
+              <div id="isWarningsBox" class="form-row"></div>
+              <div class="flex-row" style="justify-content:space-between;">
+                <label class="flex-row muted">
+                  <input id="allowReviewAckChk" type="checkbox" checked />
+                  Acknowledge verified review flags on sign-off
+                </label>
+                <button id="btnSignOff" class="primary" type="button">Sign Off Stage 3 (SHA-256)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Stage 4 & 5 Panels -->
+      <div class="grid-2">
+        <section class="card hidden" id="stage4Card">
+          <h2>Stage 4: MixConfig, BOQ/BBS &amp; Baseline Bounds Audit</h2>
+          <div class="grid-3">
+            <div class="form-row"><label>Project Name</label><input id="mixProjectName" placeholder="CivilQuant Takeoff" /></div>
+            <div class="form-row"><label>Mix Mode</label>
+              <select id="mixMode">
+                <option value="nominal_m20">nominal_m20 (1:1.5:3)</option>
+                <option value="design_mix">design_mix (kg/m³)</option>
+                <option value="custom_mix">custom_mix (bags/m³)</option>
+              </select>
+            </div>
+            <div class="form-row"><label>Concrete / Steel</label>
+              <div class="flex-row">
+                <input id="mixConcreteGrade" value="M25" style="width:68px;" />
+                <input id="mixSteelGrade" value="Fe500" style="width:76px;" />
+              </div>
+            </div>
+            <div class="form-row"><label>Wastage %</label><input id="mixWastage" type="number" step="0.5" value="0" /></div>
+            <div class="form-row"><label>Cement kg/m³ (Design)</label><input id="mixCementKg" type="number" step="5" placeholder="optional" /></div>
+            <div class="form-row"><label>Bags/m³ (Custom)</label><input id="mixBagsPerM3" type="number" step="0.5" placeholder="optional" /></div>
+          </div>
+          <button id="btnCalculate" class="primary" type="button">Run Calculate &amp; BaselineBoundsChecker</button>
+
+          <div id="baselineAuditPanel" style="margin-top:12px;"></div>
+          <div id="boqResultsPanel" style="margin-top:12px;"></div>
+          <div id="advisoryPanel" style="margin-top:12px;"></div>
+        </section>
+
+        <section class="card hidden" id="stage5Card">
+          <h2>Stage 5: Verified Exports &amp; GCS Android Sync</h2>
+          <div id="stage5GateBanner" class="banner warn">
+            Complete Stage 3 Sign-Off and pass Stage 4C BaselineBoundsChecker to unlock exports.
+          </div>
+          <div id="exportButtons" class="flex-row" style="margin-bottom:14px;"></div>
+          <div id="overlayLinks" class="flex-row" style="margin-bottom:14px;"></div>
+
+          <h3>CivilQuant Offline Android Sync (<code>.cqoffline.json</code>)</h3>
+          <div class="flex-row">
+            <button id="btnPushGcs" class="primary" type="button">Push Stage 5 Bundle to GCS</button>
+            <button id="btnPullGcs" type="button">Pull .cqoffline.json from GCS</button>
+          </div>
+          <div id="gcsSyncResult" class="muted" style="margin-top:10px;"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      user: null,
+      csrfToken: null,
+      jobs: [],
+      currentJob: null,
+      selectedRowId: null,
+      zoom: 100,
+      viewMode: "crop",
+      selectedPageKey: "",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function escHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function readCookie(name) {
+      const match = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
+      return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    function showAlert(msg, kind = "info") {
+      const el = $("globalAlert");
+      if (!msg) {
+        el.className = "banner hidden";
+        el.textContent = "";
+        return;
+      }
+      el.className = `banner ${kind}`;
+      el.textContent = msg;
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const method = (opts.method || "GET").toUpperCase();
+      const headers = Object.assign({}, opts.headers || {});
+      if (["POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+        const csrf = state.csrfToken || readCookie("cq_csrf_token");
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+      }
+      const resp = await fetch(url, Object.assign({}, opts, { headers, credentials: "same-origin" }));
+      const contentType = resp.headers.get("content-type") || "";
+      const data = contentType.includes("application/json") ? await resp.json() : await resp.text();
+      if (!resp.ok) {
+        const detail = typeof data === "object" && data && data.detail ? data.detail : String(data);
+        const err = new Error(detail || `HTTP ${resp.status}`);
+        err.status = resp.status;
+        throw err;
+      }
+      return data;
+    }
+
+    function setAuthenticatedUi(user, tokenUsage) {
+      state.user = user;
+      const loggedIn = Boolean(user);
+      $("authPanel").classList.toggle("hidden", loggedIn);
+      $("workspace").classList.toggle("hidden", !loggedIn);
+      $("btnToggleSettings").classList.toggle("hidden", !loggedIn);
+      $("btnLogout").classList.toggle("hidden", !loggedIn);
+      $("btnDeleteAccount").classList.toggle("hidden", !loggedIn);
+      $("tokenLedgerBadge").classList.toggle("hidden", !loggedIn);
+
+      if (loggedIn) {
+        $("userBadge").textContent = `${user.email}${user.email_verified ? " (Verified)" : " (Unverified)"}`;
+        $("userBadge").className = `pill ${user.email_verified ? "ok" : "warn"}`;
+        const total = tokenUsage ? tokenUsage.total_tokens || 0 : 0;
+        $("tokenLedgerBadge").textContent = `Tokens: ${total}`;
+        $("tokenLedgerDetails").textContent = JSON.stringify(tokenUsage || {}, null, 2);
+      } else {
+        $("userBadge").textContent = "Not signed in";
+        $("userBadge").className = "pill";
+      }
+    }
+
+    async function refreshSession() {
+      try {
+        const me = await apiFetch("/api/auth/me");
+        state.csrfToken = me.csrf_token || readCookie("cq_csrf_token");
+        setAuthenticatedUi(me.user, me.token_usage);
+        await Promise.all([loadVaultSlots(), loadGcsConfig(), loadJobsList()]);
+      } catch (_err) {
+        setAuthenticatedUi(null, null);
+      }
+    }
+
+    async function loadVaultSlots() {
+      const res = await apiFetch("/api/settings/api-keys");
+      const container = $("vaultSlotsList");
+      if (!res.slots || res.slots.length === 0) {
+        container.innerHTML = '<span class="muted">No BYOK slots configured (offline fallback active).</span>';
+        return;
+      }
+      container.innerHTML = res.slots
+        .map(
+          (s) => `
+          <div class="flex-row" style="justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border);">
+            <span>
+              <strong>#${escHtml(s.priority)} ${escHtml(s.provider)}</strong>
+              <code>${escHtml(s.masked_key)}</code>
+              <span class="muted">[${escHtml((s.model_chain || []).join(", "))}]</span>
+            </span>
+            <span class="flex-row">
+              <button class="small" data-ping-slot="${escHtml(s.id)}" type="button">Ping</button>
+              <button class="danger small" data-del-slot="${escHtml(s.id)}" type="button">Delete</button>
+            </span>
+          </div>`
+        )
+        .join("");
+
+      container.querySelectorAll("[data-ping-slot]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const resPing = await apiFetch("/api/settings/api-keys/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ slot_id: btn.dataset.pingSlot }),
+            });
+            showAlert(
+              resPing.ok
+                ? `Ping OK (${resPing.provider}/${resPing.model}, ${resPing.latency_ms}ms)`
+                : `Ping failed (${resPing.error})`,
+              resPing.ok ? "ok" : "warn"
+            );
+            await refreshSession();
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-del-slot]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/settings/api-keys/${encodeURIComponent(btn.dataset.delSlot)}`, {
+              method: "DELETE",
+            });
+            await loadVaultSlots();
+            showAlert("BYOK slot deleted.", "ok");
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+    }
+
+    async function loadGcsConfig() {
+      const res = await apiFetch("/api/settings/gcs");
+      if (res.least_privilege_note) {
+        $("gcsLeastPrivilegeNote").textContent = res.least_privilege_note;
+      }
+      const cfg = res.config;
+      if (!cfg) {
+        $("gcsStatusSummary").textContent = "Not configured.";
+        return;
+      }
+      $("gcsBucket").value = cfg.bucket_name || "";
+      $("gcsPrefix").value = cfg.prefix || "";
+      $("gcsAuthMode").value = cfg.auth_mode || "service_account";
+      $("gcsStatusSummary").textContent = `Bucket: gs://${cfg.bucket_name}/${cfg.prefix || ""} | Cred: ${cfg.masked_credential} | Verified: ${cfg.verified_at || "No"}`;
+    }
+
+    async function loadJobsList() {
+      const res = await apiFetch("/api/jobs");
+      state.jobs = res.jobs || [];
+      const sel = $("jobSelect");
+      if (state.jobs.length === 0) {
+        sel.innerHTML = '<option value="">-- No jobs yet --</option>';
+        state.currentJob = null;
+        renderCurrentJob();
+        return;
+      }
+      const prevId = state.currentJob ? state.currentJob.job.id : state.jobs[0].id;
+      sel.innerHTML = state.jobs
+        .map(
+          (j) =>
+            `<option value="${escHtml(j.id)}">${escHtml(j.id.slice(0, 10))} — ${escHtml(j.status)} (${escHtml(j.active_stage)})</option>`
+        )
+        .join("");
+      const targetId = state.jobs.some((j) => j.id === prevId) ? prevId : state.jobs[0].id;
+      sel.value = targetId;
+      await selectJob(targetId);
+    }
+
+    async function selectJob(jobId) {
+      if (!jobId) {
+        state.currentJob = null;
+        renderCurrentJob();
+        return;
+      }
+      const detail = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+      state.currentJob = detail;
+      if (!detail.rows.some((r) => r.row_id === state.selectedRowId)) {
+        state.selectedRowId = detail.rows.length ? detail.rows[0].row_id : null;
+      }
+      renderCurrentJob();
+    }
+
+    function updateStepper(jobDetail) {
+      const steps = $("stageStepper").querySelectorAll(".step");
+      let activeIdx = 0;
+      if (jobDetail) {
+        const st = jobDetail.job.status;
+        if (st === "COMPLETED" && jobDetail.stage5_unlocked) activeIdx = 5;
+        else if (st === "SIGNED_OFF") activeIdx = 4;
+        else if (st === "AWAITING_MANUAL_VERIFICATION") activeIdx = 3;
+        else activeIdx = 1;
+      }
+      steps.forEach((el) => {
+        const idx = Number(el.dataset.stage);
+        el.classList.toggle("active", idx === activeIdx);
+        el.classList.toggle("done", idx < activeIdx);
+      });
+    }
+
+    function renderCurrentJob() {
+      const d = state.currentJob;
+      updateStepper(d);
+      const hasJob = Boolean(d);
+      $("btnResumeJob").disabled = !hasJob;
+      $("btnDeleteJob").disabled = !hasJob;
+      $("stage3Card").classList.toggle("hidden", !hasJob);
+      $("stage4Card").classList.toggle("hidden", !hasJob);
+      $("stage5Card").classList.toggle("hidden", !hasJob);
+      if (!d) {
+        $("jobMetaBar").textContent = "No job selected.";
+        return;
+      }
+
+      const j = d.job;
+      $("jobMetaBar").innerHTML = `
+        <span>Status: <strong>${escHtml(j.status)}</strong></span>
+        <span>Stage: <strong>${escHtml(j.active_stage)}</strong></span>
+        <span>Verifier: <strong>${escHtml(j.verifier_status)}</strong></span>
+        <span>Baseline: <strong>${escHtml(j.baseline_status)}</strong></span>
+        <span>Expires: <strong>${escHtml((j.expires_at || "").slice(0, 10))}</strong></span>
+      `;
+
+      // Sign-off status & invalidation warning
+      const so = d.signoff;
+      const badge = $("signoffBadge");
+      const warnBanner = $("resignWarningBanner");
+      if (so && so.is_valid) {
+        badge.className = "pill ok";
+        badge.textContent = `Signed: ${so.snapshot_sha256.slice(0, 12)}...`;
+        warnBanner.classList.add("hidden");
+      } else if (so && !so.is_valid) {
+        badge.className = "pill danger";
+        badge.textContent = `INVALIDATED (${so.invalidated_reason || "RE-SIGN REQUIRED"})`;
+        warnBanner.classList.remove("hidden");
+        warnBanner.textContent = `Re-Sign-Off Required: Sign-off was invalidated (${so.invalidated_reason || "modified"}). Stage 5 exports are blocked (HTTP 409) until you review, fix, and re-sign in Stage 3.`;
+      } else {
+        badge.className = "pill warn";
+        badge.textContent = "Sign-Off: PENDING";
+        warnBanner.classList.add("hidden");
+      }
+
+      // Page switcher
+      const pages = d.pages || [];
+      $("pageSwitcher").innerHTML = pages.length
+        ? pages
+            .map((p) => {
+              const key = `${p.source_file}::${p.page_number}`;
+              return `<option value="${escHtml(key)}">${escHtml(p.source_file)} (p.${p.page_number} · ${escHtml(p.sheet_role)})</option>`;
+            })
+            .join("")
+        : '<option value="">No rendered pages</option>';
+      if (!state.selectedPageKey && pages.length) {
+        state.selectedPageKey = `${pages[0].source_file}::${pages[0].page_number}`;
+      }
+      if (state.selectedPageKey) $("pageSwitcher").value = state.selectedPageKey;
+
+      renderRowsTable(d.rows || []);
+      renderWarningsChecklist(d.is_code_warnings || []);
+      renderStage4And5(d);
+      refreshViewportImage();
+    }
+
+    function refreshViewportImage() {
+      const d = state.currentJob;
+      const img = $("cropImage");
+      const placeholder = $("cropPlaceholder");
+      if (!d) {
+        img.classList.add("hidden");
+        placeholder.classList.remove("hidden");
+        return;
+      }
+      $("btnViewModeToggle").textContent =
+        state.viewMode === "crop" ? "Showing: Row Crop" : "Showing: Full Page";
+      $("zoomLabel").textContent = `${state.zoom}%`;
+
+      if (state.viewMode === "crop" && state.selectedRowId) {
+        img.src = `/api/jobs/${encodeURIComponent(d.job.id)}/crops/${encodeURIComponent(state.selectedRowId)}?zoom=${state.zoom}&_=${Date.now()}`;
+        img.style.width = "";
+        img.classList.remove("hidden");
+        placeholder.classList.add("hidden");
+        const row = (d.rows || []).find((r) => r.row_id === state.selectedRowId);
+        $("selectedRowSummary").textContent = row
+          ? `Focused: ${row.row_id} (${row.element_type} ${row.mark}) · ${row.source_file} p.${row.page_number}`
+          : "";
+      } else if (state.selectedPageKey) {
+        const [src, pnum] = state.selectedPageKey.split("::");
+        img.src = `/api/jobs/${encodeURIComponent(d.job.id)}/pages/image?source_file=${encodeURIComponent(src)}&page_number=${encodeURIComponent(pnum)}`;
+        img.style.width = `${state.zoom}%`;
+        img.classList.remove("hidden");
+        placeholder.classList.add("hidden");
+      } else {
+        img.classList.add("hidden");
+        placeholder.classList.remove("hidden");
+      }
+    }
+
+    function renderRowsTable(rows) {
+      const tbody = $("rowsTbody");
+      tbody.innerHTML = rows
+        .map((r) => {
+          const isSel = r.row_id === state.selectedRowId;
+          const isExcl = (r.manual_review_status || "").toUpperCase() === "EXCLUDED";
+          const patches = (r.raw_metadata && r.raw_metadata.ai_patches) || [];
+          const patchPills = patches
+            .map((p) => {
+              const applied = Boolean(p.applied);
+              const action = applied ? "revert" : "accept";
+              const label = applied ? "Revert AI" : "Accept AI";
+              return `<div class="ai-pill">
+                <span>AI ${escHtml(p.field_name)}: ${escHtml(p.old_value)} → <strong>${escHtml(p.new_value)}</strong></span>
+                <button class="small" data-ai-action="${action}" data-row-id="${escHtml(r.row_id)}" data-field="${escHtml(p.field_name)}" type="button">${label}</button>
+              </div>`;
+            })
+            .join("");
+
+          return `<tr class="${isSel ? "selected" : ""} ${isExcl ? "excluded" : ""}" data-select-row="${escHtml(r.row_id)}">
+            <td>
+              <strong>${escHtml(r.mark || r.row_id)}</strong>
+              <div class="muted">${escHtml(r.element_type)} · p.${escHtml(r.page_number)}</div>
+              <input class="cell-input" data-field="mark" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.mark)}" />
+            </td>
+            <td>
+              <div class="flex-row">
+                <input class="cell-input" style="width:74px;" title="width" data-field="width" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.width)}" placeholder="W" />
+                <input class="cell-input" style="width:74px;" title="depth_or_thick" data-field="depth_or_thick" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.depth_or_thick)}" placeholder="D" />
+                <input class="cell-input" style="width:74px;" title="span_or_length" data-field="span_or_length" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.span_or_length)}" placeholder="L" />
+                <input class="cell-input" style="width:74px;" title="breadth" data-field="breadth" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.breadth)}" placeholder="B" />
+              </div>
+              ${patchPills}
+            </td>
+            <td>
+              <input class="cell-input" style="width:58px;" title="plan_count" data-field="plan_count" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.plan_count)}" />
+              <input class="cell-input" style="width:64px;" title="concrete_grade" data-field="concrete_grade" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.concrete_grade)}" />
+              <input class="cell-input" style="width:68px;" title="steel_grade" data-field="steel_grade" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.steel_grade)}" />
+            </td>
+            <td>
+              <input class="cell-input" title="main_rebar_spec" data-field="main_rebar_spec" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.main_rebar_spec)}" placeholder="Main rebar" />
+              <input class="cell-input" title="dist_or_sec_rebar_spec" data-field="dist_or_sec_rebar_spec" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.dist_or_sec_rebar_spec)}" placeholder="Dist/sec" />
+              <input class="cell-input" title="stirrup_or_tie_spec" data-field="stirrup_or_tie_spec" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.stirrup_or_tie_spec)}" placeholder="Stirrups/ties" />
+            </td>
+            <td>
+              <input class="cell-input" style="width:55px;" title="source_unit" data-field="source_unit" data-row-id="${escHtml(r.row_id)}" value="${escHtml(r.source_unit)}" />
+              <div class="muted">${escHtml(r.status_flag)}</div>
+              <div><strong>${escHtml(r.manual_review_status)}</strong></div>
+            </td>
+            <td>
+              <div class="row-actions">
+                <button class="small" data-save-row="${escHtml(r.row_id)}" type="button">Save</button>
+                <button class="success small" data-approve-row="${escHtml(r.row_id)}" type="button">Approve</button>
+                <button class="small" data-split-row="${escHtml(r.row_id)}" type="button">Split</button>
+                <button class="danger small" data-exclude-row="${escHtml(r.row_id)}" type="button">Exclude</button>
+              </div>
+            </td>
+          </tr>`;
+        })
+        .join("");
+
+      tbody.querySelectorAll("tr[data-select-row]").forEach((tr) => {
+        tr.addEventListener("click", (ev) => {
+          if (ev.target.closest("button") || ev.target.closest("input")) return;
+          state.selectedRowId = tr.dataset.selectRow;
+          state.viewMode = "crop";
+          renderRowsTable(rows);
+          refreshViewportImage();
+        });
+      });
+
+      tbody.querySelectorAll("[data-ai-action]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(
+              `/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows/${encodeURIComponent(btn.dataset.rowId)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ai_patch_action: btn.dataset.aiAction,
+                  field_name: btn.dataset.field,
+                }),
+              }
+            );
+            await selectJob(state.currentJob.job.id);
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+
+      tbody.querySelectorAll("[data-save-row]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rid = btn.dataset.saveRow;
+          const updates = {};
+          tbody.querySelectorAll(`input[data-row-id="${CSS.escape(rid)}"]`).forEach((inp) => {
+            updates[inp.dataset.field] = inp.value;
+          });
+          try {
+            await apiFetch(
+              `/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows/${encodeURIComponent(rid)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ updates }),
+              }
+            );
+            await selectJob(state.currentJob.job.id);
+            showAlert(`Saved row ${rid}.`, "ok");
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+
+      tbody.querySelectorAll("[data-approve-row]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(
+              `/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows/${encodeURIComponent(btn.dataset.approveRow)}/approve`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ acknowledge_review_flag: $("allowReviewAckChk").checked }),
+              }
+            );
+            await selectJob(state.currentJob.job.id);
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+
+      tbody.querySelectorAll("[data-split-row]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rid = btn.dataset.splitRow;
+          const row = (state.currentJob.rows || []).find((x) => x.row_id === rid);
+          const baseMark = (row && row.mark) || rid;
+          try {
+            await apiFetch(
+              `/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows/${encodeURIComponent(rid)}/split`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  split_specs: [
+                    { mark: `${baseMark}A` },
+                    { mark: `${baseMark}B` },
+                  ],
+                }),
+              }
+            );
+            await selectJob(state.currentJob.job.id);
+            showAlert(`Split row ${rid} into 2 bays.`, "ok");
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+
+      tbody.querySelectorAll("[data-exclude-row]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const reason = window.prompt("Exclude reason:", "Not required / duplicate tag");
+          if (!reason) return;
+          try {
+            await apiFetch(
+              `/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows/${encodeURIComponent(btn.dataset.excludeRow)}/exclude`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ reason }),
+              }
+            );
+            await selectJob(state.currentJob.job.id);
+          } catch (err) {
+            showAlert(err.message, "danger");
+          }
+        });
+      });
+    }
+
+    function renderWarningsChecklist(warnings) {
+      const box = $("isWarningsBox");
+      if (!warnings.length) {
+        box.innerHTML = '<span class="muted">No required IS-456 engineering warnings pending.</span>';
+        return;
+      }
+      box.innerHTML =
+        "<label>Required IS-456 Warnings (acknowledge to sign off):</label>" +
+        warnings
+          .map(
+            (w) => `<label class="flex-row" style="font-size:12px;">
+              <input type="checkbox" class="is-warn-ack" value="${escHtml(w)}" checked />
+              <span>${escHtml(w)}</span>
+            </label>`
+          )
+          .join("");
+    }
+
+    function renderStage4And5(d) {
+      const auditEl = $("baselineAuditPanel");
+      const boqEl = $("boqResultsPanel");
+      const advEl = $("advisoryPanel");
+
+      if (d.baseline_report) {
+        const br = d.baseline_report;
+        const cls = br.passed && br.stage5_unlocked ? "ok" : "danger";
+        const patches = (br.patches_applied || [])
+          .map((p) => `${p.rule}: ${p.member_id} (${p.old_value} -> ${p.new_value})`)
+          .join("; ");
+        const viols = (br.violations || []).map((v) => `[${v.code}] ${v.message}`).join("; ");
+        auditEl.innerHTML = `<div class="banner ${cls}">
+          <strong>BaselineBoundsChecker:</strong> passed=${escHtml(br.passed)} |
+          stage5_unlocked=${escHtml(br.stage5_unlocked)} | checked_members=${escHtml(br.checked_members)}
+          ${patches ? `<br/>Auto-patches: ${escHtml(patches)}` : ""}
+          ${viols ? `<br/>Violations: ${escHtml(viols)}` : ""}
+        </div>`;
+      } else {
+        auditEl.innerHTML = "";
+      }
+
+      if (d.boq_summary && d.boq_summary.materials) {
+        const mat = d.boq_summary.materials;
+        const bars = d.boq_summary.bar_summary || [];
+        boqEl.innerHTML = `
+          <div class="grid-2">
+            <div>
+              <h4>Procurement Materials</h4>
+              <table>
+                <tr><td>Net Wet Concrete</td><td>${Number(mat.net_wet_m3 || 0).toFixed(4)} m³</td></tr>
+                <tr><td>Gross Wet Concrete</td><td>${Number(mat.gross_wet_m3 || 0).toFixed(4)} m³</td></tr>
+                <tr><td>Cement</td><td>${Number(mat.cement_bags || 0).toFixed(2)} bags (${Number(mat.cement_kg || 0).toFixed(2)} kg)</td></tr>
+                <tr><td>Fine Aggregate (Sand)</td><td>${Number(mat.sand_m3 || 0).toFixed(4)} m³</td></tr>
+                <tr><td>Coarse Aggregate (20mm / 10mm)</td><td>${Number(mat.agg_20mm_m3 || 0).toFixed(4)} / ${Number(mat.agg_10mm_m3 || 0).toFixed(4)} m³</td></tr>
+                <tr><td>Total Net Steel</td><td>${Number(d.boq_summary.total_net_steel_kg || 0).toFixed(2)} kg</td></tr>
+                <tr><td>Binding Wire</td><td>${Number(d.boq_summary.total_binding_wire_kg || 0).toFixed(2)} kg</td></tr>
+              </table>
+            </div>
+            <div>
+              <h4>Bar Summary (12m Bars &amp; Bundles)</h4>
+              <table>
+                <thead><tr><th>Dia</th><th>Length (m)</th><th>Weight (kg)</th><th>12m Bars</th><th>Bundles</th></tr></thead>
+                <tbody>
+                  ${bars
+                    .map(
+                      (b) =>
+                        `<tr><td>${escHtml(b.dia_mm)}mm</td><td>${Number(b.total_length_m).toFixed(2)}</td><td>${Number(b.weight_kg).toFixed(2)}</td><td>${escHtml(b.bars_12m)}</td><td>${escHtml(b.bundles)}</td></tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+      } else {
+        boqEl.innerHTML = "";
+      }
+
+      advEl.innerHTML = d.advisory_markdown
+        ? `<h4>Calculator AI Advisory Memo</h4><pre>${escHtml(d.advisory_markdown)}</pre>`
+        : "";
+
+      // Stage 5 export links
+      const gateBanner = $("stage5GateBanner");
+      const exportsEl = $("exportButtons");
+      const overlaysEl = $("overlayLinks");
+      if (d.stage5_unlocked) {
+        gateBanner.className = "banner ok";
+        gateBanner.textContent = "Stage 3 SHA-256 Sign-Off + Stage 4C BaselineBoundsChecker verified. Stage 5 exports unlocked.";
+        const jid = encodeURIComponent(d.job.id);
+        const artifacts = [
+          ["boq_pdf", "A4 Commercial BOQ PDF"],
+          ["boq_csv", "BOQ CSV"],
+          ["bbs_csv", "BBS CSV"],
+          ["takeoff_csv", "Takeoff 20-Col CSV"],
+          ["cqoffline_json", ".cqoffline.json"],
+          ["audit_json", "Audit JSON"],
+          ["baseline_report_json", "Baseline Report JSON"],
+          ["advisory_md", "Advisory Markdown"],
+        ];
+        exportsEl.innerHTML = artifacts
+          .map(
+            ([key, label]) =>
+              `<a class="btn" href="/api/jobs/${jid}/export/${key}" target="_blank" rel="noopener">${escHtml(label)}</a>`
+          )
+          .join("");
+        overlaysEl.innerHTML = (d.overlay_files || [])
+          .map(
+            (name) =>
+              `<a class="btn small" href="/api/jobs/${jid}/export/audit/${encodeURIComponent(name)}" target="_blank" rel="noopener">Overlay: ${escHtml(name)}</a>`
+          )
+          .join("");
+      } else {
+        gateBanner.className = "banner warn";
+        gateBanner.textContent = "Stage 5 exports are locked (HTTP 409) until Stage 3 Sign-Off & Stage 4C BaselineBoundsChecker pass.";
+        exportsEl.innerHTML = "";
+        overlaysEl.innerHTML = "";
+      }
+    }
+
+    // Event bindings
+    $("btnSignup").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: $("authEmail").value, password: $("authPassword").value }),
+        });
+        $("verifyBox").classList.remove("hidden");
+        if (res.verify_email_token) {
+          $("verifyTokenInput").value = res.verify_email_token;
+        }
+        showAlert("Account created. Verify email (token pre-filled in dev) then login.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnVerifyEmail").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/auth/verify-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: $("verifyTokenInput").value }),
+        });
+        showAlert("Email verified. You may now log in.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnLogin").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: $("authEmail").value, password: $("authPassword").value }),
+        });
+        state.csrfToken = res.csrf_token;
+        showAlert("");
+        await refreshSession();
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnForgotPw").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/auth/forgot-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: $("authEmail").value }),
+        });
+        if (res.reset_token) $("resetTokenInput").value = res.reset_token;
+        showAlert(res.message || "Reset token issued.", "info");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnResetPw").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/auth/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token: $("resetTokenInput").value,
+            new_password: $("resetNewPassword").value,
+          }),
+        });
+        showAlert("Password reset complete. Log in with your new password.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnGoogleLogin").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/auth/google", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id_token: $("googleIdTokenInput").value }),
+        });
+        state.csrfToken = res.csrf_token;
+        showAlert("");
+        await refreshSession();
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnLogout").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/auth/logout", { method: "POST" });
+        state.csrfToken = null;
+        state.currentJob = null;
+        setAuthenticatedUi(null, null);
+        showAlert("Logged out.", "info");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnDeleteAccount").addEventListener("click", async () => {
+      if (!window.confirm("DPDP Erasure: Permanently delete your account, BYOK keys, jobs, and GCS job files?")) return;
+      try {
+        await apiFetch("/api/auth/account", { method: "DELETE" });
+        state.csrfToken = null;
+        state.currentJob = null;
+        setAuthenticatedUi(null, null);
+        showAlert("Account and all data permanently deleted.", "info");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnToggleSettings").addEventListener("click", () => {
+      $("settingsDrawer").classList.toggle("hidden");
+    });
+    $("btnCloseSettings").addEventListener("click", () => {
+      $("settingsDrawer").classList.add("hidden");
+    });
+
+    $("gcsAuthMode").addEventListener("change", () => {
+      const isSa = $("gcsAuthMode").value === "service_account";
+      $("gcsSaGroup").classList.toggle("hidden", !isSa);
+      $("gcsOauthGroup").classList.toggle("hidden", isSa);
+    });
+
+    $("btnSaveSlot").addEventListener("click", async () => {
+      try {
+        const rawChain = $("vaultModels").value
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        await apiFetch("/api/settings/api-keys", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider: $("vaultProvider").value,
+            priority: Number($("vaultPriority").value || 1),
+            api_key: $("vaultApiKey").value,
+            model_chain: rawChain,
+            base_url: $("vaultBaseUrl").value.trim() || null,
+            is_active: true,
+          }),
+        });
+        $("vaultApiKey").value = "";
+        await loadVaultSlots();
+        showAlert("BYOK slot encrypted and saved.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnSaveGcs").addEventListener("click", async () => {
+      try {
+        const mode = $("gcsAuthMode").value;
+        await apiFetch("/api/settings/gcs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            bucket_name: $("gcsBucket").value.trim(),
+            prefix: $("gcsPrefix").value.trim(),
+            auth_mode: mode,
+            service_account_json: mode === "service_account" ? $("gcsSaJson").value : null,
+            oauth_refresh_token: mode === "oauth_refresh" ? $("gcsOauthToken").value : null,
+          }),
+        });
+        await loadGcsConfig();
+        showAlert("GCS config encrypted and saved.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnTestGcs").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/settings/gcs/test", { method: "POST" });
+        await loadGcsConfig();
+        showAlert(`GCS connection verified for gs://${res.bucket_name}/`, "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnUploadJob").addEventListener("click", async () => {
+      if (!$("privacyNoticeAck").checked) {
+        showAlert("Please acknowledge the Third-Party AI Privacy Notice before uploading.", "warn");
+        return;
+      }
+      const files = $("jobFilesInput").files;
+      if (!files || !files.length) {
+        showAlert("Select at least one drawing file to upload.", "warn");
+        return;
+      }
+      for (const f of files) {
+        if (f.name.toLowerCase().endsWith(".dwg")) {
+          showAlert(`Native .dwg (${f.name}) is not supported. Please export your drawing to .dxf and re-upload.`, "danger");
+          return;
+        }
+      }
+      const fd = new FormData();
+      for (const f of files) fd.append("files", f, f.name);
+      try {
+        showAlert("Running Stage 0 -> 2B extraction...", "info");
+        const detail = await apiFetch("/api/jobs", { method: "POST", body: fd });
+        state.currentJob = detail;
+        state.selectedRowId = detail.rows && detail.rows.length ? detail.rows[0].row_id : null;
+        await loadJobsList();
+        await selectJob(detail.job.id);
+        await refreshSession();
+        showAlert(`Job ${detail.job.id.slice(0, 10)} paused at Stage 3 for verification.`, "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("jobSelect").addEventListener("change", () => selectJob($("jobSelect").value));
+
+    $("btnResumeJob").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      try {
+        await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/resume`, { method: "POST" });
+        await selectJob(state.currentJob.job.id);
+        showAlert("Resumed job from checkpoints.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnDeleteJob").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      if (!window.confirm("DPDP Hard Delete: Remove this job from DB, disk, and GCS?")) return;
+      try {
+        await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}`, { method: "DELETE" });
+        state.currentJob = null;
+        await loadJobsList();
+        showAlert("Job permanently deleted.", "info");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("pageSwitcher").addEventListener("change", () => {
+      state.selectedPageKey = $("pageSwitcher").value;
+      state.viewMode = "page";
+      refreshViewportImage();
+    });
+
+    $("btnViewModeToggle").addEventListener("click", () => {
+      state.viewMode = state.viewMode === "crop" ? "page" : "crop";
+      refreshViewportImage();
+    });
+
+    function setZoom(val) {
+      state.zoom = Math.max(25, Math.min(400, Number(val) || 100));
+      $("zoomRange").value = String(state.zoom);
+      refreshViewportImage();
+    }
+    $("zoomRange").addEventListener("input", () => setZoom($("zoomRange").value));
+    $("btnZoomOut").addEventListener("click", () => setZoom(state.zoom - 25));
+    $("btnZoomIn").addEventListener("click", () => setZoom(state.zoom + 25));
+
+    $("btnToggleAddRow").addEventListener("click", () => $("addRowForm").classList.toggle("hidden"));
+    $("btnCancelAddRow").addEventListener("click", () => $("addRowForm").classList.add("hidden"));
+    $("btnSubmitAddRow").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      try {
+        await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/rows`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            row_id: $("addRowId").value.trim() || undefined,
+            element_type: $("addElementType").value,
+            mark: $("addMark").value.trim(),
+            width: $("addWidth").value.trim(),
+            depth_or_thick: $("addDepth").value.trim(),
+            span_or_length: $("addSpan").value.trim(),
+            breadth: $("addBreadth").value.trim(),
+            concrete_grade: $("addConcGrade").value.trim(),
+            steel_grade: $("addSteelGrade").value.trim(),
+            source_unit: $("addUnit").value.trim() || "mm",
+            main_rebar_spec: $("addMainRebar").value.trim(),
+            dist_or_sec_rebar_spec: $("addDistRebar").value.trim(),
+            stirrup_or_tie_spec: $("addStirrup").value.trim(),
+          }),
+        });
+        $("addRowForm").classList.add("hidden");
+        await selectJob(state.currentJob.job.id);
+        showAlert("Added missing row.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnBulkApprove").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      try {
+        const res = await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/bulk-approve`, { method: "POST" });
+        await selectJob(state.currentJob.job.id);
+        const skipped = (res.skipped_row_ids || []).length;
+        showAlert(`Bulk approved OK rows.${skipped ? ` Skipped ${skipped} flagged rows.` : ""}`, "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnSignOff").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      const acks = Array.from(document.querySelectorAll(".is-warn-ack:checked")).map((c) => c.value);
+      try {
+        const res = await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/signoff`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            acknowledged_warnings: acks,
+            allow_review_ack: $("allowReviewAckChk").checked,
+          }),
+        });
+        await selectJob(state.currentJob.job.id);
+        showAlert(`Signed off Stage 3 (SHA-256: ${res.signoff.snapshot_sha256.slice(0, 16)}...).`, "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnCalculate").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      const mix = {
+        mode: $("mixMode").value,
+        concrete_grade: $("mixConcreteGrade").value.trim(),
+        steel_grade: $("mixSteelGrade").value.trim(),
+        wastage_percent: Number($("mixWastage").value || 0),
+      };
+      if ($("mixCementKg").value) mix.cement_kg_per_m3 = Number($("mixCementKg").value);
+      if ($("mixBagsPerM3").value) mix.bags_per_m3 = Number($("mixBagsPerM3").value);
+
+      try {
+        const res = await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/calculate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mix_config: mix,
+            project_name: $("mixProjectName").value.trim() || undefined,
+          }),
+        });
+        await selectJob(state.currentJob.job.id);
+        await refreshSession();
+        if (res.signoff_invalidated || !res.stage5_unlocked) {
+          showAlert("Stage 4C BaselineBoundsChecker detected an issue and invalidated sign-off. Fix the row in Stage 3 and re-sign.", "danger");
+        } else {
+          showAlert("Stage 4 calculation & BaselineBoundsChecker passed. Stage 5 exports unlocked.", "ok");
+        }
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnPushGcs").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      try {
+        const res = await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/sync-gcs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "push" }),
+        });
+        $("gcsSyncResult").textContent = `Uploaded ${res.count} objects to gs://${res.bucket_name}/${res.prefix}/`;
+        showAlert("Stage 5 bundle pushed to GCS.", "ok");
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    $("btnPullGcs").addEventListener("click", async () => {
+      if (!state.currentJob) return;
+      try {
+        const res = await apiFetch(`/api/jobs/${encodeURIComponent(state.currentJob.job.id)}/sync-gcs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "pull" }),
+        });
+        await selectJob(state.currentJob.job.id);
+        $("gcsSyncResult").textContent = `Pulled ${res.object_uri} (requires_web_resignoff=${res.requires_web_resignoff})`;
+        if (res.signoff_invalidated) {
+          showAlert("Android offline edits detected in .cqoffline.json! Web sign-off invalidated — please re-sign in Stage 3.", "danger");
+        } else {
+          showAlert("Pulled .cqoffline.json from GCS; sign-off intact.", "ok");
+        }
+      } catch (err) {
+        showAlert(err.message, "danger");
+      }
+    });
+
+    refreshSession();
+  </script>
+</body>
+</html>
